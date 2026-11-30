@@ -1,6 +1,6 @@
 import Foundation
 
-/// One extra part of a rest-pause set, logged from the same editor.
+/// One part of a drop or rest-pause after its set (3.1, 3.2), edited in the same panel.
 struct MiniSet: Identifiable, Equatable {
     let id = UUID()
     var load: String
@@ -19,16 +19,60 @@ struct SetDraft: Identifiable {
     var unit: WeightUnit
     var step: Double
     var rest: String
-    /// Drop or rest-pause parts after this set; written as new rows on save.
+    /// Drop or rest-pause parts after this set, saved with it: the rows already there, then new ones.
     var minis: [MiniSet] = []
     /// Pause between the drop or rest-pause parts ("0:10"), written on the set and every part but the last.
     var pause = ""
+    /// The set, or the last part of a drop or rest-pause, goes to failure (Falha in the sheet).
+    var toFailure = false
+    /// The part the editor opens on, when one was tapped (index into `minis`).
+    var openPart: Int?
     var id: Int { row.row }
 
     /// True when the user typed or chose something different from what `other` holds.
     func differs(from other: SetDraft) -> Bool {
-        load != other.load || reps != other.reps || kind != other.kind
+        load != other.load || reps != other.reps || kind != other.kind || toFailure != other.toFailure
             || unit != other.unit || rest != other.rest || minis != other.minis || pause != other.pause
+    }
+
+    /// `kind` is the technique; failure is apart (`toFailure`).
+    var style: SeriesStyle { SeriesStyle(technique: SetType(kind: kind), toFailure: toFailure) }
+
+    /// A drop or rest-pause: the set has parts.
+    var isChain: Bool { SetKind.chains(kind) }
+
+    /// Appends a part and returns it. A drop takes about 20 % off the load; a rest-pause part repeats it,
+    /// the first one with about a third of the reps (see `ChainParts.nextPart`).
+    @discardableResult
+    mutating func addPart() -> MiniSet {
+        let next = ChainParts.nextPart(
+            kind: kind,
+            load: Parse.number(minis.last?.load ?? load),
+            reps: Int((minis.last?.reps ?? reps).trimmingCharacters(in: .whitespaces)) ?? 10,
+            first: minis.isEmpty,
+            unit: unit
+        )
+        let mini = MiniSet(load: Fmt.loadInput(next.load), reps: String(next.reps))
+        minis.append(mini)
+        return mini
+    }
+
+    /// Switches the technique. A drop or rest-pause gets a first part and the pause; any other type has no parts.
+    mutating func setTechnique(_ type: SetType, pause defaultPause: String) {
+        let style = SeriesStyle(technique: type, toFailure: toFailure)
+        kind = style.technique.sheetValue
+        toFailure = style.toFailure
+        if style.chains {
+            if minis.isEmpty { addPart() }
+            if pause.isEmpty { pause = defaultPause }
+        } else {
+            minis = []
+        }
+    }
+
+    /// Switching to `type` would take out parts: the editor asks first.
+    func undoesBlock(_ type: SetType) -> Bool {
+        isChain && !SeriesStyle(technique: type).chains && !minis.isEmpty
     }
 }
 
@@ -82,31 +126,10 @@ struct DraftStore {
     }
 }
 
-/// A set to write as one Registro row (column D kind, E load, F reps).
-struct PlannedSet: Equatable {
-    var kind: String
-    var load: Double
-    var reps: Int
-}
-
 /// Parts of a drop or rest-pause set typed in the same editor and written with it in one save.
 enum ChainParts {
     /// Pause between parts when the exercise has none recorded: 10 s after a drop, 15 s in a rest-pause.
     static func defaultPause(_ kind: String) -> Int { SetKind.chainRest(kind) ?? 15 }
-
-    /// Rows that get the pause when a set at `row` is saved with `parts` parts right after it:
-    /// the set and every part but the last, whose rest the clock measures.
-    static func pauseRows(after row: Int, parts: Int) -> [Int] {
-        parts > 0 ? Array(row..<(row + parts)) : []
-    }
-
-    /// The rows written after the set for its parts. Every part but the last keeps the set's kind (Drop or
-    /// Rest-pause) so the chain continues (3.1, 3.2…); the last is normal so the next set starts a new series.
-    static func parts(_ minis: [(load: Double, reps: Int)], kind: String) -> [PlannedSet] {
-        minis.enumerated().map { i, m in
-            PlannedSet(kind: i == minis.count - 1 ? SetKind.normal : kind, load: m.load, reps: m.reps)
-        }
-    }
 
     /// Suggested reps for the first rest-pause part: about a third of the main set, at least 1.
     static func suggestedReps(after reps: Int) -> Int { max(1, Int((Double(reps) / 3).rounded())) }

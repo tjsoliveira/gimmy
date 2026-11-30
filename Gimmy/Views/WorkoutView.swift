@@ -59,18 +59,20 @@ struct WorkoutView: View {
         } message: {
             Text("Deixe vazio para apagar.")
         }
-        .confirmationDialog("Remover esta série?", isPresented: Binding(
+        .confirmationDialog(removingBlock ? "Remover este bloco?" : "Remover esta série?", isPresented: Binding(
             get: { removing != nil },
             set: { if !$0 { removing = nil } }
         ), titleVisibility: .visible, presenting: removing) { row in
-            Button("Remover série", role: .destructive) {
+            Button(removingBlock ? "Remover bloco" : "Remover série", role: .destructive) {
                 Task {
                     if let error = await model.remove(model.draft(for: row)) { model.show(error, error: true) }
                 }
             }
             Button("Cancelar", role: .cancel) {}
         } message: { _ in
-            Text("A série sai do treino e da planilha, e as seguintes deste exercício são renumeradas. Para só apagar a carga e manter a série no lugar, use Limpar série.")
+            Text(removingBlock
+                 ? "A série e as partes dela saem do treino e da planilha, e as seguintes deste exercício são renumeradas. Para só apagar as cargas e manter o bloco, use Limpar bloco."
+                 : "A série sai do treino e da planilha, e as seguintes deste exercício são renumeradas. Para só apagar a carga e manter a série no lugar, use Limpar série.")
         }
     }
 
@@ -152,6 +154,11 @@ struct WorkoutView: View {
             .buttonStyle(SecondaryButtonStyle(height: 48, foreground: .textSecondary, background: .appSurfaceLow))
             .disabled(model.busy != nil)
         }
+    }
+
+    /// The series being removed has drop or rest-pause parts.
+    private var removingBlock: Bool {
+        removing.map { model.ledger.block(of: $0).count > 1 } ?? false
     }
 
     private func saveRest(_ row: SetRow) {
@@ -343,9 +350,8 @@ private struct ExerciseCard: View {
 
     var body: some View {
         let ledger = model.ledger
-        let sets = group.rows.map { WorkoutSet(row: $0, ledger: ledger, preset: model.preset(for: $0)) }
-        // First row of each series: only these can be dragged.
-        let heads = SeriesOrder.blocks(group.rows).compactMap { block in block.first.map { group.rows[$0].row } }
+        // One line per series: a drop or rest-pause shows with its parts, and is logged and edited as a whole.
+        let series = SeriesRows.split(group.rows)
         let canMove = model.busy == nil && model.entry == nil
 
         VStack(alignment: .leading, spacing: 14) {
@@ -389,42 +395,17 @@ private struct ExerciseCard: View {
             Divider().overlay(Color.appBorder)
 
             VStack(spacing: 0) {
-                ForEach(Array(sets.enumerated()), id: \.element.id) { index, set in
-                    let row = set.row.row
-                    let head = heads.firstIndex(of: row)
-                    SetRowView(set: set, isSelected: model.entry?.row.row == row || model.highlightedRow == row || dropTarget == row) {
-                        model.select(set.row)
-                    }
-                    .id(row)
-                    .contextMenu {
-                        SetActions(row: set.row, onEditRest: onEditRest, onRemove: onRemove)
-                    }
-                    // Hold and drag a series (with its drops or rest-pause parts) onto another to take its place.
-                    .modifier(SeriesDragSource(row: row, title: "Série \(set.orderLabel)", enabled: head != nil && canMove))
-                    .dropDestination(for: String.self) { items, _ in
-                        dropTarget = nil
-                        guard canMove, let source = items.first.flatMap(SeriesOrder.row(fromPayload:)),
-                              group.rows.contains(where: { $0.row == source }) else { return false }
-                        Task { await model.moveSeries(in: group, fromRow: source, toRow: row) }
-                        return true
-                    } isTargeted: { over in
-                        if over { dropTarget = row } else if dropTarget == row { dropTarget = nil }
-                    }
-                    .accessibilityActions {
-                        if let head, canMove {
-                            if head > 0 {
-                                Button("Subir série") {
-                                    Task { await model.moveSeries(in: group, fromRow: row, toRow: heads[head - 1]) }
-                                }
-                            }
-                            if head < heads.count - 1 {
-                                Button("Descer série") {
-                                    Task { await model.moveSeries(in: group, fromRow: row, toRow: heads[head + 1]) }
-                                }
-                            }
-                        }
-                    }
-                    if index < sets.count - 1 {
+                ForEach(Array(series.enumerated()), id: \.element.id) { index, _ in
+                    SeriesLine(
+                        group: group,
+                        series: series,
+                        index: index,
+                        canMove: canMove,
+                        dropTarget: $dropTarget,
+                        onEditRest: onEditRest,
+                        onRemove: onRemove
+                    )
+                    if index < series.count - 1 {
                         Divider().overlay(Color.appBorder.opacity(0.4))
                     }
                 }
@@ -455,6 +436,77 @@ private struct ExerciseCard: View {
         }
         let sets = ledger.sets(exercise: group.exercise, day: previous).filter { !$0.isWarmup }
         return "Última: \(Fmt.shortDay(previous)) · " + sets.map { Fmt.set($0.load, $0.reps) }.joined(separator: "  ·  ")
+    }
+}
+
+/// One series of the open exercise: a set alone, or a drop or rest-pause with its parts in one line.
+/// Tap to log or edit it, hold for its menu, drag it onto another series to take its place.
+private struct SeriesLine: View {
+    @Environment(AppModel.self) private var model
+    let group: ExerciseGroup
+    let series: [SeriesRows]
+    let index: Int
+    let canMove: Bool
+    @Binding var dropTarget: Int?
+    let onEditRest: (SetRow) -> Void
+    let onRemove: (SetRow) -> Void
+
+    var body: some View {
+        let item = series[index]
+        if let main = item.main {
+            let row = main.row
+            content(item, main: main, selected: model.entry?.row.row == row || dropTarget == row
+                    || item.rows.contains { $0.row == model.highlightedRow })
+                .id(row)
+                .contextMenu {
+                    SetActions(series: item, onEditRest: onEditRest, onRemove: onRemove)
+                }
+                // Hold and drag a series (with its drops or rest-pause parts) onto another to take its place.
+                .modifier(SeriesDragSource(row: row, title: "Série \(main.serie.isEmpty ? "•" : main.serie)", enabled: canMove))
+                .dropDestination(for: String.self) { items, _ in
+                    dropTarget = nil
+                    guard canMove, let source = items.first.flatMap(SeriesOrder.row(fromPayload:)),
+                          group.rows.contains(where: { $0.row == source }) else { return false }
+                    Task { await model.moveSeries(in: group, fromRow: source, toRow: row) }
+                    return true
+                } isTargeted: { over in
+                    if over { dropTarget = row } else if dropTarget == row { dropTarget = nil }
+                }
+                .accessibilityActions {
+                    if canMove && index > 0 {
+                        Button("Subir série") {
+                            Task { await model.moveSeries(in: group, fromRow: row, toRow: series[index - 1].id) }
+                        }
+                    }
+                    if canMove && index < series.count - 1 {
+                        Button("Descer série") {
+                            Task { await model.moveSeries(in: group, fromRow: row, toRow: series[index + 1].id) }
+                        }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ item: SeriesRows, main: SetRow, selected: Bool) -> some View {
+        let ledger = model.ledger
+        let preset = model.preset(for: main)
+        if item.rows.count == 1 {
+            SetRowView(set: WorkoutSet(row: main, ledger: ledger, preset: preset), isSelected: selected) {
+                model.select(main)
+            }
+        } else {
+            SeriesRowView(
+                series: item,
+                summary: ledger.seriesSummary(item, preset: preset),
+                note: ledger.seriesNote(item),
+                delta: main.isDone ? ledger.delta(main, ledger.lastSet(for: main)) : nil,
+                isPreset: preset != nil,
+                isSelected: selected
+            ) {
+                model.select(main)
+            }
+        }
     }
 }
 
@@ -535,66 +587,83 @@ private struct CompactExerciseCard: View {
 
 // MARK: - Set actions
 
-/// Type, repeat last, rest, clear and remove for one set, in its long-press menu.
+/// Type, going to failure, repeat last, rest, clear and remove for one series, in its long-press menu.
+/// A drop or rest-pause acts as a whole: its parts are cleared or removed with it.
 private struct SetActions: View {
     @Environment(AppModel.self) private var model
-    let row: SetRow
+    let series: SeriesRows
     let onEditRest: (SetRow) -> Void
     let onRemove: (SetRow) -> Void
 
     var body: some View {
-        let last = model.ledger.lastSet(for: row)
-        let currentKind = model.entry?.row.row == row.row ? (model.entry?.kind ?? row.kind) : row.kind
+        if let main = series.main, let tail = series.rows.last {
+            let last = model.ledger.lastSet(for: main)
+            let open = model.entry?.row.row == main.row ? model.entry : nil
+            let style = open?.style ?? series.style
+            let isBlock = series.rows.count > 1 || style.chains
 
-        Section("Série \(row.serie.isEmpty ? "•" : row.serie)") {
-            Picker(selection: Binding(
-                get: { SetType(kind: currentKind) },
-                set: { type in
-                    model.select(row)
-                    model.entry?.kind = type.sheetValue
-                }
-            )) {
-                ForEach(SetType.allCases) { type in
-                    Text(type.title).tag(type)
-                }
-            } label: {
-                Label("Tipo", systemImage: "tag")
-            }
-            .pickerStyle(.menu)
-
-            if let last {
-                Button {
-                    model.select(row)
-                    model.entry?.load = Fmt.loadInput(last.load)
-                    model.entry?.reps = String(last.reps ?? 0)
-                } label: {
-                    Label("Repetir a última: \(Fmt.set(last.load, last.reps))", systemImage: "arrow.uturn.backward")
-                }
-            }
-
-            if row.isDone {
-                Button {
-                    onEditRest(row)
-                } label: {
-                    Label("Descanso…", systemImage: "timer")
-                }
-            }
-        }
-
-        Section {
-            if row.isDone {
-                Button(role: .destructive) {
-                    Task {
-                        if let error = await model.save(model.draft(for: row), clear: true) { model.show(error, error: true) }
+            Section("Série \(main.serie.isEmpty ? "•" : main.serie)") {
+                Picker(selection: Binding(
+                    get: { style.technique },
+                    set: { type in
+                        model.select(main)
+                        model.chooseTechnique(type)
+                    }
+                )) {
+                    ForEach(SeriesStyle.techniques) { type in
+                        Text(type.title).tag(type)
                     }
                 } label: {
-                    Label("Limpar série", systemImage: "eraser")
+                    Label("Tipo", systemImage: "tag")
+                }
+                .pickerStyle(.menu)
+
+                if style.allowsFailure {
+                    Toggle(isOn: Binding(
+                        get: { style.toFailure },
+                        set: { on in
+                            model.select(main)
+                            model.entry?.toFailure = on
+                        }
+                    )) {
+                        Label(style.chains ? "Última parte até a falha" : "Até a falha", systemImage: "flame")
+                    }
+                }
+
+                if let last {
+                    Button {
+                        model.select(main)
+                        model.entry?.load = Fmt.loadInput(last.load)
+                        model.entry?.reps = String(last.reps ?? 0)
+                    } label: {
+                        Label("Repetir a última: \(Fmt.set(last.load, last.reps))", systemImage: "arrow.uturn.backward")
+                    }
+                }
+
+                if series.isDone {
+                    Button {
+                        onEditRest(tail)
+                    } label: {
+                        Label(isBlock ? "Descanso depois do bloco…" : "Descanso…", systemImage: "timer")
+                    }
                 }
             }
-            Button(role: .destructive) {
-                onRemove(row)
-            } label: {
-                Label("Remover série", systemImage: "trash")
+
+            Section {
+                if series.rows.contains(where: \.isDone) {
+                    Button(role: .destructive) {
+                        Task {
+                            if let error = await model.save(model.draft(for: main), clear: true) { model.show(error, error: true) }
+                        }
+                    } label: {
+                        Label(isBlock ? "Limpar bloco" : "Limpar série", systemImage: "eraser")
+                    }
+                }
+                Button(role: .destructive) {
+                    onRemove(main)
+                } label: {
+                    Label(isBlock ? "Remover bloco" : "Remover série", systemImage: "trash")
+                }
             }
         }
     }

@@ -7,9 +7,15 @@ final class DraftsTests: XCTestCase {
     }
 
     func testPauseGoesOnTheSetAndEveryPartButTheLast() {
-        XCTAssertEqual(ChainParts.pauseRows(after: 10, parts: 2), [10, 11], "row 12, the last part, keeps the clock's rest")
-        XCTAssertEqual(ChainParts.pauseRows(after: 10, parts: 1), [10])
-        XCTAssertEqual(ChainParts.pauseRows(after: 10, parts: 0), [])
+        let style = SeriesStyle(technique: .restPause)
+        let two = BlockSave.plan(first: 10, existing: 3, style: style, sets: [(40, 8), (40, 4), (40, 3)],
+                                 pause: 15, rest: nil, writesRest: false)
+        XCTAssertEqual(two.restCells.keys.sorted(), [10, 11], "row 12, the last part, keeps the clock's rest")
+        let one = BlockSave.plan(first: 10, existing: 2, style: style, sets: [(40, 8), (40, 4)], pause: 15, rest: nil, writesRest: false)
+        XCTAssertEqual(one.restCells.keys.sorted(), [10])
+        let none = BlockSave.plan(first: 10, existing: 1, style: SeriesStyle(technique: .normal), sets: [(40, 8)],
+                                  pause: 15, rest: nil, writesRest: false)
+        XCTAssertTrue(none.restCells.isEmpty)
     }
 
     func testChangingThePauseCountsAsAnEdit() {
@@ -69,9 +75,10 @@ final class DraftsTests: XCTestCase {
     }
 
     func testRestPausePartsEndTheChain() {
-        XCTAssertEqual(ChainParts.parts([(40, 4), (40, 3)], kind: SetKind.restPause).map(\.kind), [SetKind.restPause, ""])
-        XCTAssertEqual(ChainParts.parts([(40, 4)], kind: SetKind.restPause).map(\.kind), [""])
-        XCTAssertTrue(ChainParts.parts([], kind: SetKind.restPause).isEmpty)
+        let style = SeriesStyle(technique: .restPause)
+        XCTAssertEqual(style.kinds(parts: 2), [SetKind.restPause, SetKind.restPause, ""])
+        XCTAssertEqual(style.kinds(parts: 1), [SetKind.restPause, ""])
+        XCTAssertEqual(style.kinds(parts: 0), [SetKind.restPause], "alone it would continue into the next set")
         XCTAssertEqual(ChainParts.suggestedReps(after: 8), 3)
         XCTAssertEqual(ChainParts.suggestedReps(after: 1), 1)
     }
@@ -85,9 +92,8 @@ final class DraftsTests: XCTestCase {
     }
 
     func testDropPartsEndTheChain() {
-        let parts = ChainParts.parts([(30, 8), (22.5, 8)], kind: SetKind.drop)
-        XCTAssertEqual(parts.map(\.kind), [SetKind.drop, ""], "the drops continue the series, the last one closes it")
-        XCTAssertEqual(parts.map(\.load), [30, 22.5])
+        XCTAssertEqual(SeriesStyle(technique: .dropset).kinds(parts: 2), [SetKind.drop, SetKind.drop, ""],
+                       "the drops continue the series, the last one closes it")
         XCTAssertEqual(ChainParts.defaultPause(SetKind.drop), 10)
         XCTAssertEqual(ChainParts.defaultPause(SetKind.restPause), 15)
     }
@@ -127,21 +133,54 @@ final class DraftsTests: XCTestCase {
     }
 
     func testDropWrittenInOneSaveNumbersAsOneSeries() {
-        let parts = ChainParts.parts([(40, 8), (30, 6)], kind: SetKind.drop)
-        let rows = [registroRow("10/11/2026", "Costas", "Row", load: 50, reps: 10),
-                    registroRow("10/11/2026", "Costas", "Row", kind: SetKind.drop, load: 50, reps: 8)]
-            + parts.map { registroRow("10/11/2026", "Costas", "Row", kind: $0.kind, load: $0.load, reps: $0.reps) }
+        let kinds = SeriesStyle(technique: .dropset).kinds(parts: 2)
+        let rows = [registroRow("10/11/2026", "Costas", "Row", load: 50, reps: 10)]
+            + kinds.map { registroRow("10/11/2026", "Costas", "Row", kind: $0, load: 40, reps: 8) }
             + [registroRow("10/11/2026", "Costas", "Row", load: 50, reps: 10)]
         XCTAssertEqual(makeLedger(registro: rows).rows.map(\.serie), ["1", "2", "2.1", "2.2", "3"])
     }
 
-    func testRestPauseWrittenInOneSaveNumbersAsOneSeries() {
-        let parts = ChainParts.parts([(40, 4), (40, 3)], kind: SetKind.restPause)
-        let rows = [registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 10),
-                    registroRow("10/11/2026", "Costas", "Row", kind: SetKind.restPause, load: 40, reps: 8)]
-            + parts.map { registroRow("10/11/2026", "Costas", "Row", kind: $0.kind, load: $0.load, reps: $0.reps) }
+    func testRestPauseToFailureWrittenInOneSaveNumbersAsOneSeries() {
+        let kinds = SeriesStyle(technique: .restPause, toFailure: true).kinds(parts: 2)
+        XCTAssertEqual(kinds.last, SetKind.failure, "the last part goes to failure")
+        let rows = [registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 10)]
+            + kinds.map { registroRow("10/11/2026", "Costas", "Row", kind: $0, load: 40, reps: 4) }
             + [registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 10)]
-        let l = makeLedger(registro: rows)
-        XCTAssertEqual(l.rows.map(\.serie), ["1", "2", "2.1", "2.2", "3"])
+        XCTAssertEqual(makeLedger(registro: rows).rows.map(\.serie), ["1", "2", "2.1", "2.2", "3"])
+    }
+
+    func testSwitchingTheTechniqueAddsOrTakesOutParts() {
+        var d = draft(for: row(5), load: "50")
+        d.setTechnique(.restPause, pause: "0:15")
+        XCTAssertEqual(d.kind, SetKind.restPause)
+        XCTAssertEqual(d.minis.map(\.load), ["50"], "a rest-pause part repeats the load")
+        XCTAssertEqual(d.minis.map(\.reps), ["3"], "about a third of the reps")
+        XCTAssertEqual(d.pause, "0:15")
+        XCTAssertTrue(d.undoesBlock(.normal))
+        XCTAssertTrue(d.undoesBlock(.warmup))
+        XCTAssertFalse(d.undoesBlock(.dropset), "a drop keeps the parts")
+
+        d.setTechnique(.dropset, pause: "0:10")
+        XCTAssertEqual(d.kind, SetKind.drop)
+        XCTAssertEqual(d.minis.count, 1)
+        XCTAssertEqual(d.pause, "0:15", "a pause already set stays")
+        d.addPart()
+        XCTAssertEqual(d.minis.last?.load, "40", "a drop takes about 20 % off the part before")
+        XCTAssertEqual(d.minis.last?.reps, "3")
+
+        d.toFailure = true
+        XCTAssertEqual(d.style, SeriesStyle(technique: .dropset, toFailure: true))
+        d.setTechnique(.warmup, pause: "")
+        XCTAssertEqual(d.kind, SetKind.warmup)
+        XCTAssertTrue(d.minis.isEmpty)
+        XCTAssertFalse(d.toFailure, "warm-ups don't go to failure")
+        XCTAssertFalse(d.undoesBlock(.normal))
+    }
+
+    func testGoingToFailureCountsAsAnEdit() {
+        let base = draft(for: row(5), load: "40")
+        var failure = base
+        failure.toFailure = true
+        XCTAssertTrue(failure.differs(from: base))
     }
 }

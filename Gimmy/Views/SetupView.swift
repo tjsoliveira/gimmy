@@ -467,13 +467,14 @@ struct ExercisePlanView: View {
     let exercise: String
 
     private struct Snapshot: Equatable {
-        var sets: [PlanSet]
+        /// One entry per series: a drop or rest-pause with its parts.
+        var series: [PlanSeries]
         var notes: String
         var rest: String
         var unit: WeightUnit
     }
 
-    @State private var sets: [PlanSet] = []
+    @State private var series: [PlanSeries] = []
     @State private var notes = ""
     @State private var rest = ""
     @State private var unit: WeightUnit = .kg
@@ -496,27 +497,28 @@ struct ExercisePlanView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var current: Snapshot { Snapshot(sets: sets, notes: notes, rest: rest, unit: unit) }
+    private var current: Snapshot { Snapshot(series: series, notes: notes, rest: rest, unit: unit) }
 
     private func editor(_ v: RoutineVersion, _ item: PlanItem) -> some View {
         let source = model.ledger.plannedSets(item, before: DayKey.from(Date())).source
         let changed = initial != nil && initial != current
-        let labels = Series.labels(sets.map(\.kind))
+        let full = PlanSeries.flatten(series).count >= PlanSets.maxSets
 
         return List {
             Section {
-                ForEach($sets) { $set in
-                    let i = sets.firstIndex { $0.id == set.id } ?? 0
-                    PlanSetRow(label: i < labels.count ? labels[i] : "", set: $set)
+                // One row per series: a drop or rest-pause moves and goes away with its parts.
+                ForEach($series) { $item in
+                    let i = series.firstIndex { $0.id == item.id } ?? 0
+                    PlanSeriesRow(number: i + 1, series: $item, canAddPart: !full)
                 }
-                .onDelete { sets.remove(atOffsets: $0) }
-                .onMove { sets.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { series.remove(atOffsets: $0) }
+                .onMove { series.move(fromOffsets: $0, toOffset: $1) }
                 Button {
-                    sets.append(PlanSet(kind: SetKind.normal, reps: sets.last?.reps ?? 10))
+                    series.append(PlanSeries(style: SeriesStyle(technique: .normal), reps: [series.last?.reps.first ?? 10]))
                 } label: {
                     Label("Adicionar série", systemImage: "plus")
                 }
-                .disabled(sets.count >= PlanSets.maxSets)
+                .disabled(full)
             } header: {
                 Text("Séries")
             } footer: {
@@ -594,7 +596,7 @@ struct ExercisePlanView: View {
                     Button("Descartar") { dismiss() }
                 }
             }
-            if sets.count > 1 {
+            if series.count > 1 {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(editMode.isEditing ? "OK" : "Reordenar") {
                         withAnimation { editMode = editMode.isEditing ? .inactive : .active }
@@ -632,12 +634,12 @@ struct ExercisePlanView: View {
 
     private func load(_ item: PlanItem) {
         let snapshot = Snapshot(
-            sets: model.ledger.plannedSets(item, before: DayKey.from(Date())).sets,
+            series: PlanSeries.group(model.ledger.plannedSets(item, before: DayKey.from(Date())).sets),
             notes: item.notes,
             rest: item.rest.map { Fmt.duration($0) } ?? "",
             unit: model.ledger.unit(of: item.exercise)
         )
-        sets = snapshot.sets
+        series = snapshot.series
         notes = snapshot.notes
         rest = snapshot.rest
         unit = snapshot.unit
@@ -653,7 +655,7 @@ struct ExercisePlanView: View {
     private func save(_ item: PlanItem) {
         let snapshot = current
         Task {
-            error = await model.savePlanItem(item, sets: snapshot.sets, notes: snapshot.notes, rest: snapshot.rest, unit: snapshot.unit)
+            error = await model.savePlanItem(item, sets: PlanSeries.flatten(snapshot.series), notes: snapshot.notes, rest: snapshot.rest, unit: snapshot.unit)
             if error == nil {
                 initial = snapshot
                 dismiss()
@@ -662,49 +664,140 @@ struct ExercisePlanView: View {
     }
 }
 
-/// A planned set: badge, type menu, reps stepper.
-private struct PlanSetRow: View {
-    let label: String
-    @Binding var set: PlanSet
+/// A planned series: badge, type menu, the failure mark and reps. A drop or rest-pause shows its parts below,
+/// each with its reps, and how many there are. The app writes the types of every part (column J).
+private struct PlanSeriesRow: View {
+    let number: Int
+    @Binding var series: PlanSeries
+    let canAddPart: Bool
 
     var body: some View {
-        let type = SetType(kind: set.kind)
-        HStack(spacing: Spacing.sm) {
-            SetBadge(label: label, type: type, filled: false)
+        let style = series.style
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.sm) {
+                SetBadge(label: "\(number)", type: style.badgeType, filled: false)
 
-            Menu {
-                Picker("Tipo", selection: Binding(get: { type }, set: { set.kind = $0.sheetValue })) {
-                    ForEach(SetType.allCases) { t in
-                        Text(t.title).tag(t)
+                Menu {
+                    Picker("Tipo", selection: Binding(get: { style.technique }, set: { series.setTechnique($0) })) {
+                        ForEach(SeriesStyle.techniques) { t in
+                            Text(t.title).tag(t)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(style.technique.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.textPrimary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.textMuted)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Tipo da série \(number)")
+                .accessibilityValue(style.technique.title)
+
+                if style.allowsFailure {
+                    FailureChip(on: style.toFailure, chains: style.chains) { series.style.toFailure.toggle() }
+                }
+
+                Spacer(minLength: 4)
+
+                RepsStepper(reps: reps(0), label: "\(number)")
+            }
+
+            if style.chains {
+                ForEach(1..<max(2, series.reps.count), id: \.self) { i in
+                    HStack(spacing: Spacing.sm) {
+                        Text("\(number).\(i)")
+                            .font(AppFont.number(13))
+                            .foregroundStyle(style.technique.tintColor)
+                            .frame(width: 34, alignment: .center)
+                        Text(partName(i))
+                            .font(AppFont.caption)
+                            .foregroundStyle(Color.textSecondary)
+                        Spacer(minLength: 4)
+                        RepsStepper(reps: reps(i), label: "\(number).\(i)")
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(type.title)
-                        .font(.system(size: 14, weight: .semibold))
+                HStack(spacing: Spacing.sm) {
+                    Text(style.technique == .dropset ? "Drops" : "Mini-séries")
+                        .captionLabel()
+                    Spacer(minLength: 4)
+                    Button { series.removePart() } label: { Image(systemName: "minus") }
+                        .buttonStyle(StepperButtonStyle())
+                        .disabled(series.parts <= 1)
+                        .accessibilityLabel("Uma parte a menos na série \(number)")
+                    Text("\(series.parts)")
+                        .font(AppFont.number(20))
+                        .monospacedDigit()
                         .foregroundStyle(Color.textPrimary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color.textMuted)
+                        .frame(minWidth: 30)
+                        .accessibilityLabel("\(series.parts) partes")
+                    Button { series.addPart() } label: { Image(systemName: "plus") }
+                        .buttonStyle(StepperButtonStyle())
+                        .disabled(!canAddPart)
+                        .accessibilityLabel("Uma parte a mais na série \(number)")
                 }
-                .frame(minHeight: 44)
             }
-            .accessibilityLabel("Tipo da série \(label)")
-            .accessibilityValue(type.title)
+        }
+    }
 
-            Spacer(minLength: 4)
+    /// "drop", "mini-série", or "até a falha" on the last part when the series goes to failure.
+    private func partName(_ i: Int) -> String {
+        if series.style.toFailure && i == series.reps.count - 1 { return "até a falha" }
+        return series.style.technique == .dropset ? "drop" : "mini-série"
+    }
 
-            Button { set.reps = max(1, set.reps - 1) } label: { Image(systemName: "minus") }
+    /// The reps of the set (0) or of a part, safe while parts come and go.
+    private func reps(_ i: Int) -> Binding<Int> {
+        Binding(
+            get: { i < series.reps.count ? series.reps[i] : 1 },
+            set: { if i < series.reps.count { series.reps[i] = $0 } }
+        )
+    }
+}
+
+/// The "até a falha" mark of a planned series: on the set itself, or on the last part of a drop or rest-pause.
+private struct FailureChip: View {
+    let on: Bool
+    let chains: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Label("Falha", systemImage: "flame.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(on ? Color.white : Color.textMuted)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 30)
+                .background(on ? Color.setFailure : Color.appSurfaceHigh, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(chains ? "Última parte até a falha" : "Até a falha")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// − reps + for one set of a planned series.
+private struct RepsStepper: View {
+    @Binding var reps: Int
+    let label: String
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Button { reps = max(1, reps - 1) } label: { Image(systemName: "minus") }
                 .buttonStyle(StepperButtonStyle())
                 .accessibilityLabel("Menos uma rep na série \(label)")
-            Text("\(set.reps)")
+            Text("\(reps)")
                 .font(AppFont.number(20))
                 .monospacedDigit()
                 .foregroundStyle(Color.textPrimary)
                 .frame(minWidth: 30)
-                .accessibilityLabel("\(set.reps) reps")
-            Button { set.reps = min(100, set.reps + 1) } label: { Image(systemName: "plus") }
+                .accessibilityLabel("\(reps) reps")
+            Button { reps = min(100, reps + 1) } label: { Image(systemName: "plus") }
                 .buttonStyle(StepperButtonStyle())
                 .accessibilityLabel("Mais uma rep na série \(label)")
         }

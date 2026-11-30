@@ -1,25 +1,40 @@
 import SwiftUI
 
-/// Opens when a set is tapped: the quick-entry card for load and reps, then the set's other options.
-/// Nothing is written until Salvar (or Limpar / Remover).
+/// Opens when a set is tapped: the whole series in one panel, the set and its drop or rest-pause parts.
+/// Nothing is written until Salvar (or Limpar / Remover), and then the series is written as a whole.
 struct SetEditorSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingRemoval = false
     /// The drop or rest-pause part the card's steppers edit; nil for the set itself.
     @State private var part: UUID?
+    /// Guided logging: when the pause before the open part ends.
+    @State private var pauseEnd: Date?
 
     var body: some View {
         NavigationStack {
             if let current = model.entry {
                 // Writes only while the editor is open: a late write from a closing field must not reopen a saved set.
                 let draft = Binding(get: { model.entry ?? current }, set: { if model.entry != nil { model.entry = $0 } })
+                let block = model.ledger.block(of: current.row)
+                let blockDone = block.allSatisfy(\.isDone)
+                let isBlock = block.count > 1 || draft.wrappedValue.isChain
+                let flow = primaryAction(draft.wrappedValue, blockDone: blockDone)
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: Spacing.md) {
-                            QuickEntryCardView(draft: draft, part: $part, onAddPart: { addMini(draft, select: true) }, onSave: save)
-                                .id("entry")
-                            options(draft) { id in
+                            QuickEntryCardView(
+                                draft: draft,
+                                part: $part,
+                                saveTitle: flow.title,
+                                pauseEnd: pauseEnd,
+                                onAddPart: { addPart(draft) },
+                                onSave: flow.action,
+                                secondaryTitle: flow.secondary,
+                                onSecondary: save
+                            )
+                            .id("entry")
+                            options(draft, block: block, blockDone: blockDone) { id in
                                 part = id
                                 withAnimation(.smooth) { proxy.scrollTo("entry", anchor: .top) }
                             }
@@ -29,7 +44,7 @@ struct SetEditorSheet: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color.appBackground)
-                .navigationTitle(current.row.isDone ? "Editar série" : "Registrar série")
+                .navigationTitle(blockDone ? (isBlock ? "Editar bloco" : "Editar série") : (isBlock ? "Registrar bloco" : "Registrar série"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Color.appBackground, for: .navigationBar)
                 .toolbar {
@@ -41,13 +56,32 @@ struct SetEditorSheet: View {
                 .dismissKeyboardToolbar()
                 // The rest clock keeps running while a set is edited.
                 .safeAreaInset(edge: .bottom) { RestTimerBar() }
-                .confirmationDialog("Remover esta série?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-                    Button("Remover série", role: .destructive) {
+                .confirmationDialog(isBlock ? "Remover este bloco?" : "Remover esta série?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
+                    Button(isBlock ? "Remover bloco" : "Remover série", role: .destructive) {
                         Task { model.entryError = await model.remove(current) }
                     }
                     Button("Cancelar", role: .cancel) {}
                 } message: {
-                    Text("A série sai do treino e da planilha, e as seguintes deste exercício são renumeradas. Para só apagar a carga e manter a série no lugar, use Limpar série.")
+                    Text(isBlock
+                         ? "A série e as partes dela saem do treino e da planilha, e as seguintes deste exercício são renumeradas. Para só apagar as cargas e manter o bloco, use Limpar bloco."
+                         : "A série sai do treino e da planilha, e as seguintes deste exercício são renumeradas. Para só apagar a carga e manter a série no lugar, use Limpar série.")
+                }
+                .confirmationDialog("Desfazer o bloco?", isPresented: Binding(
+                    get: { model.confirmTechnique != nil },
+                    set: { if !$0 { model.confirmTechnique = nil } }
+                ), titleVisibility: .visible) {
+                    Button("Desfazer o bloco", role: .destructive) {
+                        if let type = model.confirmTechnique {
+                            part = nil
+                            pauseEnd = nil
+                            model.chooseTechnique(type, confirmed: true)
+                        }
+                    }
+                    Button("Cancelar", role: .cancel) { model.confirmTechnique = nil }
+                } message: {
+                    Text(draft.wrappedValue.kind == SetKind.drop
+                         ? "Os drops desta série saem do treino quando você salvar."
+                         : "As mini-séries deste rest-pause saem do treino quando você salvar.")
                 }
             }
         }
@@ -56,6 +90,10 @@ struct SetEditorSheet: View {
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(model.busy != nil)
         .preferredColorScheme(.dark)
+        .onAppear {
+            // Tapping a part opens the series on that part.
+            if let e = model.entry, let i = e.openPart, e.minis.indices.contains(i) { part = e.minis[i].id }
+        }
     }
 
     private func save() {
@@ -63,22 +101,55 @@ struct SetEditorSheet: View {
         Task { model.entryError = await model.save(draft, clear: false) }
     }
 
+    /// The main button. While a drop or rest-pause is being logged for the first time, it goes part by part
+    /// ("Feito · próxima: 3.1", with the pause counting), and saves the whole series at the last part.
+    private func primaryAction(_ d: SetDraft, blockDone: Bool) -> (title: String, action: () -> Void, secondary: String?) {
+        guard d.isChain && !d.minis.isEmpty else {
+            return (d.row.isDone ? "Salvar alterações" : "Salvar série", save, nil)
+        }
+        if blockDone { return ("Salvar alterações", save, nil) }
+        let current = part.flatMap { id in d.minis.firstIndex { $0.id == id } }
+        let next = current.map { $0 + 1 } ?? 0
+        guard next < d.minis.count else { return ("Salvar bloco", save, nil) }
+        let label = ChainParts.label(serie: d.row.serie, part: next)
+        return ("Feito · próxima: \(label)", { advance(to: next) }, "Salvar o bloco agora")
+    }
+
+    /// Guided logging: the open part is done, so the next one opens and the pause before it starts counting.
+    private func advance(to next: Int) {
+        guard let d = model.entry, d.minis.indices.contains(next) else { return }
+        let current = part.flatMap { id in d.minis.firstIndex { $0.id == id } }
+        let load = current.map { d.minis[$0].load } ?? d.load
+        let reps = current.map { d.minis[$0].reps } ?? d.reps
+        guard Parse.number(load) != nil, (Int(reps.trimmingCharacters(in: .whitespaces)) ?? 0) > 0 else {
+            model.entryError = "Informe carga e reps da \(ChainParts.label(serie: d.row.serie, part: current)) antes de seguir."
+            return
+        }
+        model.entryError = nil
+        part = d.minis[next].id
+        let seconds: Int
+        if case .seconds(let s) = RestInput.parse(d.pause), s > 0 {
+            seconds = s
+        } else {
+            seconds = ChainParts.defaultPause(d.kind)
+        }
+        pauseEnd = Date().addingTimeInterval(Double(seconds))
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     /// `select` opens a drop or rest-pause part in the card above.
     @ViewBuilder
-    private func options(_ draft: Binding<SetDraft>, select: @escaping (UUID) -> Void) -> some View {
-        let row = draft.wrappedValue.row
+    private func options(_ draft: Binding<SetDraft>, block: [SetRow], blockDone: Bool, select: @escaping (UUID) -> Void) -> some View {
+        let style = draft.wrappedValue.style
+        let isBlock = block.count > 1 || style.chains
 
         VStack(alignment: .leading, spacing: Spacing.sm) {
             Text("Tipo").captionLabel()
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
-                ForEach(SetType.allCases) { type in
-                    let on = SetType(kind: draft.wrappedValue.kind) == type
+                ForEach(SeriesStyle.techniques) { type in
+                    let on = style.technique == type
                     Button {
-                        draft.wrappedValue.kind = type.sheetValue
-                        if SetKind.chains(type.sheetValue), !model.ledger.hasContinuation(row) {
-                            draft.wrappedValue.pause = model.chainPause(kind: type.sheetValue, for: row)
-                            if draft.wrappedValue.minis.isEmpty { addMini(draft) }
-                        }
+                        if !on { model.chooseTechnique(type) }
                     } label: {
                         HStack(spacing: 6) {
                             Circle().fill(type.tintColor).frame(width: 6, height: 6)
@@ -98,7 +169,24 @@ struct SetEditorSheet: View {
                 }
             }
 
-            if SetKind.chains(draft.wrappedValue.kind) {
+            if style.allowsFailure {
+                Toggle(isOn: draft.toFailure) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(style.chains ? "Última parte até a falha" : "Até a falha")
+                            .font(AppFont.body)
+                            .foregroundStyle(Color.textPrimary)
+                        Text(style.chains
+                             ? "A \(ChainParts.label(serie: draft.wrappedValue.row.serie, part: max(0, draft.wrappedValue.minis.count - 1))) fica marcada como Falha."
+                             : "A série fica marcada como Falha.")
+                            .font(AppFont.caption)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                }
+                .tint(Color.setFailure)
+                .padding(.vertical, Spacing.xxs)
+            }
+
+            if style.chains {
                 chainParts(draft, select: select)
             }
 
@@ -114,8 +202,8 @@ struct SetEditorSheet: View {
                 .padding(.top, Spacing.xxs)
             }
 
-            if row.isDone {
-                Text("Descanso depois desta série (min:seg)").captionLabel()
+            if blockDone {
+                Text(isBlock ? "Descanso depois do bloco (min:seg)" : "Descanso depois desta série (min:seg)").captionLabel()
                     .padding(.top, Spacing.xs)
                 HStack(spacing: Spacing.xs) {
                     Button { bumpRest(draft, -15) } label: { Image(systemName: "minus") }
@@ -142,11 +230,11 @@ struct SetEditorSheet: View {
         .appCard()
 
         VStack(spacing: Spacing.xs) {
-            if row.isDone {
+            if block.contains(where: \.isDone) {
                 Button {
                     Task { model.entryError = await model.save(draft.wrappedValue, clear: true) }
                 } label: {
-                    Label("Limpar série", systemImage: "eraser")
+                    Label(isBlock ? "Limpar bloco" : "Limpar série", systemImage: "eraser")
                 }
                 .buttonStyle(SecondaryButtonStyle(height: 44, foreground: .statusDanger, background: .appSurfaceLow))
                 .disabled(model.busy != nil)
@@ -154,62 +242,58 @@ struct SetEditorSheet: View {
             Button {
                 confirmingRemoval = true
             } label: {
-                Label("Remover série", systemImage: "trash")
+                Label(isBlock ? "Remover bloco" : "Remover série", systemImage: "trash")
             }
             .buttonStyle(SecondaryButtonStyle(height: 44, foreground: .statusDanger, background: .appSurfaceLow))
             .disabled(model.busy != nil)
         }
     }
 
-    /// Drop or rest-pause parts after this set, logged in the same save. Each is edited in the card above;
-    /// here they are listed to pick or remove, with the pause between them.
+    /// The drop or rest-pause parts after the set, saved with it. Each is edited in the card above;
+    /// here they are listed to pick, add or take out, with the pause between them.
     @ViewBuilder
     private func chainParts(_ draft: Binding<SetDraft>, select: @escaping (UUID) -> Void) -> some View {
         let row = draft.wrappedValue.row
         let unit = draft.wrappedValue.unit.rawValue
         let drop = draft.wrappedValue.kind == SetKind.drop
         let tint = SetType(kind: draft.wrappedValue.kind).tintColor
+        let minis = draft.wrappedValue.minis
         VStack(alignment: .leading, spacing: Spacing.xs) {
             Text(drop ? "Drops" : "Mini-séries do rest-pause").captionLabel()
                 .padding(.top, Spacing.xs)
-            if model.ledger.hasContinuation(row) {
-                Text(drop
-                     ? "Os drops desta série já estão na lista do exercício. Toque neles para editar."
-                     : "As mini-séries deste rest-pause já estão na lista do exercício. Toque nelas para editar.")
-                    .font(AppFont.caption)
-                    .foregroundStyle(Color.textSecondary)
-            } else {
-                ForEach(Array(draft.wrappedValue.minis.enumerated()), id: \.element.id) { index, mini in
-                    let selected = part == mini.id
-                    let name = drop ? "Drop \(index + 1)" : "Mini-série \(index + 1)"
-                    HStack(spacing: Spacing.xs) {
-                        Button {
-                            select(mini.id)
-                        } label: {
-                            HStack(spacing: Spacing.sm) {
-                                Text(ChainParts.label(serie: row.serie, part: index))
-                                    .font(AppFont.number(13))
-                                    .foregroundStyle(tint)
-                                    .frame(width: 34, alignment: .leading)
-                                Text("\(mini.load.isEmpty ? "—" : mini.load) \(unit) × \(mini.reps.isEmpty ? "—" : mini.reps)")
-                                    .font(AppFont.number(17, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(Color.textPrimary)
-                                Spacer(minLength: Spacing.xs)
-                                Text(selected ? "Editando" : "Editar")
-                                    .font(AppFont.caption)
-                                    .foregroundStyle(selected ? Color.textSecondary : Color.linearBlue)
-                            }
-                            .padding(.horizontal, Spacing.xs)
-                            .frame(minHeight: 44)
-                            .background(selected ? Color.linearBlueContainer : Color.appSurfaceLow,
-                                        in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                            .contentShape(Rectangle())
+            ForEach(Array(minis.enumerated()), id: \.element.id) { index, mini in
+                let selected = part == mini.id
+                let name = drop ? "Drop \(index + 1)" : "Mini-série \(index + 1)"
+                HStack(spacing: Spacing.xs) {
+                    Button {
+                        select(mini.id)
+                    } label: {
+                        HStack(spacing: Spacing.sm) {
+                            Text(ChainParts.label(serie: row.serie, part: index))
+                                .font(AppFont.number(13))
+                                .foregroundStyle(tint)
+                                .frame(width: 34, alignment: .leading)
+                            Text("\(mini.load.isEmpty ? "—" : mini.load) \(unit) × \(mini.reps.isEmpty ? "—" : mini.reps)")
+                                .font(AppFont.number(17, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.textPrimary)
+                            Spacer(minLength: Spacing.xs)
+                            Text(selected ? "Editando" : "Editar")
+                                .font(AppFont.caption)
+                                .foregroundStyle(selected ? Color.textSecondary : Color.linearBlue)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(name): \(mini.load) \(unit), \(mini.reps) reps")
-                        .accessibilityHint("Abre nos controles de carga e reps do topo")
+                        .padding(.horizontal, Spacing.xs)
+                        .frame(minHeight: 44)
+                        .background(selected ? Color.linearBlueContainer : Color.appSurfaceLow,
+                                    in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(name): \(mini.load) \(unit), \(mini.reps) reps")
+                    .accessibilityHint("Abre nos controles de carga e reps do topo")
 
+                    // A drop or rest-pause keeps at least one part; to have none, change the type.
+                    if minis.count > 1 {
                         Button {
                             if part == mini.id { part = nil }
                             draft.wrappedValue.minis.removeAll { $0.id == mini.id }
@@ -224,58 +308,50 @@ struct SetEditorSheet: View {
                         .accessibilityLabel("Tirar \(drop ? "o drop" : "a mini-série") \(index + 1)")
                     }
                 }
-                Button {
-                    addMini(draft, select: true)
-                    select(draft.wrappedValue.minis.last?.id ?? UUID())
-                } label: {
-                    Label(drop ? "Adicionar drop" : "Adicionar mini-série", systemImage: "plus")
-                }
-                .buttonStyle(SecondaryButtonStyle(height: 40))
-                HStack(spacing: Spacing.xs) {
-                    Text(drop ? "Pausa entre os drops" : "Pausa entre elas")
-                        .font(AppFont.body)
-                        .foregroundStyle(Color.textSecondary)
-                    Spacer(minLength: Spacing.xs)
-                    Button { bumpPause(draft, -5) } label: { Image(systemName: "minus") }
-                        .buttonStyle(StepperButtonStyle())
-                        .accessibilityLabel("Menos 5 segundos de pausa")
-                    TextField(Fmt.duration(Double(ChainParts.defaultPause(draft.wrappedValue.kind))), text: draft.pause)
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.center)
-                        .font(AppFont.number(20))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.textPrimary)
-                        .frame(width: 64, height: 44)
-                        .background(Color.appSurfaceLow, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                        .accessibilityLabel(drop ? "Pausa entre os drops" : "Pausa entre as mini-séries")
-                    Button { bumpPause(draft, 5) } label: { Image(systemName: "plus") }
-                        .buttonStyle(StepperButtonStyle())
-                        .accessibilityLabel("Mais 5 segundos de pausa")
-                }
-                .padding(.top, Spacing.xxs)
-                Text(drop
-                     ? "Toque num drop para editar carga e reps no topo. Salvar grava a série e os drops de uma vez, com essa pausa depois de cada um; depois do último, o descanso é o do relógio."
-                     : "Toque numa mini-série para editar carga e reps no topo. Salvar grava a série e as mini-séries de uma vez, com essa pausa depois de cada uma; depois da última, o descanso é o do relógio.")
-                    .font(AppFont.caption)
-                    .foregroundStyle(Color.textMuted)
             }
+            Button {
+                addPart(draft)
+                if let id = draft.wrappedValue.minis.last?.id { select(id) }
+            } label: {
+                Label(drop ? "Adicionar drop" : "Adicionar mini-série", systemImage: "plus")
+            }
+            .buttonStyle(SecondaryButtonStyle(height: 40))
+            HStack(spacing: Spacing.xs) {
+                Text(drop ? "Pausa entre os drops" : "Pausa entre elas")
+                    .font(AppFont.body)
+                    .foregroundStyle(Color.textSecondary)
+                Spacer(minLength: Spacing.xs)
+                Button { bumpPause(draft, -5) } label: { Image(systemName: "minus") }
+                    .buttonStyle(StepperButtonStyle())
+                    .accessibilityLabel("Menos 5 segundos de pausa")
+                TextField(Fmt.duration(Double(ChainParts.defaultPause(draft.wrappedValue.kind))), text: draft.pause)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.center)
+                    .font(AppFont.number(20))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.textPrimary)
+                    .frame(width: 64, height: 44)
+                    .background(Color.appSurfaceLow, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .accessibilityLabel(drop ? "Pausa entre os drops" : "Pausa entre as mini-séries")
+                Button { bumpPause(draft, 5) } label: { Image(systemName: "plus") }
+                    .buttonStyle(StepperButtonStyle())
+                    .accessibilityLabel("Mais 5 segundos de pausa")
+            }
+            .padding(.top, Spacing.xxs)
+            Text(drop
+                 ? "Salvar grava o bloco inteiro: a série e os drops, com essa pausa depois de cada um; depois do último, o descanso é o do relógio. Registrando agora? Use Feito para ir de parte em parte com a pausa contando."
+                 : "Salvar grava o bloco inteiro: a série e as mini-séries, com essa pausa depois de cada uma; depois da última, o descanso é o do relógio. Registrando agora? Use Feito para ir de parte em parte com a pausa contando.")
+                .font(AppFont.caption)
+                .foregroundStyle(Color.textMuted)
         }
     }
 
-    /// A new part: a drop takes about 20 % off the load, a rest-pause part repeats it (see `ChainParts.nextPart`).
-    private func addMini(_ draft: Binding<SetDraft>, select: Bool = false) {
+    /// A new part, opened in the card above: a drop takes about 20 % off the load, a rest-pause part repeats it.
+    private func addPart(_ draft: Binding<SetDraft>) {
         let d = draft.wrappedValue
-        let next = ChainParts.nextPart(
-            kind: d.kind,
-            load: Parse.number(d.minis.last?.load ?? d.load),
-            reps: Int(d.minis.last?.reps ?? d.reps) ?? 10,
-            first: d.minis.isEmpty,
-            unit: d.unit
-        )
         if d.pause.isEmpty { draft.wrappedValue.pause = model.chainPause(kind: d.kind, for: d.row) }
-        let mini = MiniSet(load: Fmt.loadInput(next.load), reps: String(next.reps))
-        draft.wrappedValue.minis.append(mini)
-        if select { part = mini.id }
+        let mini = draft.wrappedValue.addPart()
+        part = mini.id
     }
 
     private func bumpPause(_ draft: Binding<SetDraft>, _ delta: Int) {

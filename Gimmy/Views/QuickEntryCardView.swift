@@ -7,11 +7,17 @@ struct QuickEntryCardView: View {
     @Binding var draft: SetDraft
     /// The drop or rest-pause part the steppers edit; nil for the set itself.
     @Binding var part: UUID?
+    var saveTitle: String
+    /// Guided logging: when the pause before the open part ends.
+    var pauseEnd: Date?
     var onAddPart: () -> Void = {}
     var onSave: () -> Void
+    /// A second way to save, under the main button (guided logging: save the whole series now).
+    var secondaryTitle: String?
+    var onSecondary: () -> Void = {}
 
-    /// Parts can be typed here when the set chains and its parts aren't rows of the sheet yet.
-    private var partsEditable: Bool { SetKind.chains(draft.kind) && !model.ledger.hasContinuation(draft.row) }
+    /// A drop or rest-pause: its parts are edited here with the set, whether or not they are in the sheet yet.
+    private var partsEditable: Bool { draft.isChain }
 
     private var partIndex: Int? {
         guard partsEditable, let part else { return nil }
@@ -44,6 +50,10 @@ struct QuickEntryCardView: View {
 
             if partsEditable {
                 partPicker
+            }
+
+            if let pauseEnd, let i = partIndex {
+                PauseCountdown(end: pauseEnd, label: ChainParts.label(serie: draft.row.serie, part: i))
             }
 
             VStack(spacing: Spacing.sm) {
@@ -87,11 +97,19 @@ struct QuickEntryCardView: View {
                     } else {
                         Image(systemName: "checkmark").font(.system(size: 14, weight: .bold))
                     }
-                    Text(model.busy ?? (draft.row.isDone ? "Salvar alterações" : "Salvar série"))
+                    Text(model.busy ?? saveTitle)
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(model.busy != nil)
+
+            if let secondaryTitle {
+                Button(secondaryTitle, action: onSecondary)
+                    .font(AppFont.bodyBold)
+                    .foregroundStyle(Color.linearBlue)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .disabled(model.busy != nil)
+            }
         }
         .appCard()
         .onChange(of: draft.unit) { _, unit in
@@ -109,7 +127,7 @@ struct QuickEntryCardView: View {
                     Circle()
                         .fill(Color.statusSuccess)
                         .frame(width: 6, height: 6)
-                    Text("Série \(ChainParts.label(serie: draft.row.serie, part: partIndex)) · \(SetType(kind: draft.kind).title)")
+                    Text("Série \(ChainParts.label(serie: draft.row.serie, part: partIndex)) · \(draft.style.title)")
                         .captionLabel(.textSecondary)
                         .lineLimit(1)
                 }
@@ -193,6 +211,38 @@ struct QuickEntryCardView: View {
 
     private func bumpReps(_ delta: Int) {
         repsText.wrappedValue = String(max(1, (Int(repsText.wrappedValue) ?? 0) + delta))
+    }
+}
+
+/// Guided logging: the pause before the part now open, counting down, then a nudge to start it.
+private struct PauseCountdown: View {
+    let end: Date
+    let label: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            let left = max(0, end.timeIntervalSince(context.date))
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: left > 0 ? "timer" : "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                Text(left > 0 ? "Pausa · \(Fmt.duration(left.rounded(.up)))" : "Pausa cumprida: vai para a \(label)")
+                    .font(AppFont.number(15, weight: .semibold))
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(left > 0 ? Color.linearBlue : Color.statusSuccess)
+            .padding(.horizontal, Spacing.sm)
+            .frame(minHeight: 40)
+            .background((left > 0 ? Color.linearBlue : Color.statusSuccess).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .accessibilityElement(children: .combine)
+        }
+        .task(id: end) {
+            let wait = end.timeIntervalSinceNow
+            guard wait > 0 else { return }
+            try? await Task.sleep(for: .seconds(wait))
+            if !Task.isCancelled { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        }
     }
 }
 

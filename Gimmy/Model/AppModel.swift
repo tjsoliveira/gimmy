@@ -47,6 +47,8 @@ final class AppModel {
     var finishing = false
     /// The workout's last set was saved from the set editor: Finalizar opens once the editor has closed.
     var finishAfterEditor = false
+    /// A type that would take the parts out of the open drop or rest-pause, waiting for the user to confirm.
+    var confirmTechnique: SetType?
     /// A finished workout that differs from its routine: the app asks to make a new routine from it.
     var newRoutineOffer: NewRoutineOffer?
     var rest: RestState?
@@ -310,13 +312,16 @@ final class AppModel {
         setEntry(x)
     }
 
+    /// Opens the editor on the series of `x`: tapping a part opens the whole series on that part.
     private func setEntry(_ x: SetRow) {
-        if var kept = drafts.draft(for: x) {
-            kept.row = x
-            kept.last = ledger.lastSet(for: x)
+        let fresh = draft(for: x)
+        if var kept = drafts.draft(for: fresh.row) {
+            kept.row = fresh.row
+            kept.last = fresh.last
+            kept.openPart = fresh.openPart
             entry = kept
         } else {
-            entry = draft(for: x)
+            entry = fresh
         }
         entryError = nil
         focusedRow = x.row
@@ -332,49 +337,66 @@ final class AppModel {
         entryError = nil
     }
 
-    /// A draft kept for this set, if any (shown as "pré-definida" in the list).
+    /// A draft kept for this series, if any (shown as "pré-definida" in the list). `x` is any row of it.
     func preset(for x: SetRow) -> SetDraft? {
-        guard !x.isDone, let d = drafts.draft(for: x), d.differs(from: draft(for: x)) else { return nil }
+        let block = ledger.block(of: x)
+        guard !block.allSatisfy(\.isDone), let main = block.first,
+              let d = drafts.draft(for: main), d.differs(from: draft(for: main)) else { return nil }
         return d
     }
 
+    /// What the editor opens with for the series of `x` (the set and its parts); see `Ledger.blockDraft`.
     func draft(for x: SetRow) -> SetDraft {
-        let last = ledger.lastSet(for: x)
-        let load = x.load ?? last?.load
-        let unit = ledger.unit(of: x.exercise)
-        let rest = (x.rest ?? x.pendingRest).map { Fmt.duration(Double($0)) } ?? ""
-        return SetDraft(
-            row: x,
-            last: last,
-            load: Fmt.loadInput(load),
-            reps: String(x.reps ?? last?.reps ?? 10),
-            kind: x.kind,
-            unit: unit,
-            step: unit.defaultStep(for: load),
-            rest: rest,
-            pause: SetKind.chains(x.kind) ? chainPause(kind: x.kind, for: x) : ""
-        )
+        ledger.blockDraft(for: x, day: day)
     }
 
     /// The pause offered between the parts of a drop or rest-pause: the last one recorded for the exercise,
     /// else 10 s for a drop and 15 s for a rest-pause.
     func chainPause(kind: String, for x: SetRow) -> String {
-        let seconds = ledger.lastChainPause(kind: kind, exercise: x.exercise, before: x.day ?? day) ?? ChainParts.defaultPause(kind)
-        return Fmt.duration(Double(seconds))
+        Fmt.duration(Double(ledger.chainPause(kind: kind, exercise: x.exercise, before: x.day ?? day)))
     }
 
-    /// Returns an error to show next to the set, or nil once saved.
-    func save(_ d: SetDraft, clear: Bool) async -> String? {
-        let x = d.row
-        let load = Parse.number(d.load)
-        let reps = Int(d.reps.trimmingCharacters(in: .whitespaces)) ?? 0
-        if !clear {
-            guard let load, load >= 0 else { return "Informe a carga em \(d.unit.rawValue) (use 0 para peso do corpo)." }
-            guard reps > 0 else { return "Informe quantas reps você fez." }
+    /// Sets the open series' technique. Leaving a drop or rest-pause that has parts asks first (`confirmTechnique`).
+    func chooseTechnique(_ type: SetType, confirmed: Bool = false) {
+        guard var e = entry else { return }
+        if !confirmed && e.undoesBlock(type) {
+            confirmTechnique = type
+            return
         }
+        confirmTechnique = nil
+        e.setTechnique(type, pause: chainPause(kind: SeriesStyle(technique: type).technique.sheetValue, for: e.row))
+        entry = e
+    }
+
+    /// Saves the series as a whole: the set and its drop or rest-pause parts, adding or taking out part rows so
+    /// the sheet matches the editor. `clear` empties its loads instead. Returns an error to show, or nil once saved.
+    func save(_ d: SetDraft, clear: Bool) async -> String? {
+        if clear { return await clearSeries(d) }
+        let block = ledger.block(of: d.row)
+        guard let x = block.first else { return nil }
+        let style = d.style
+        let drop = style.technique == .dropset
+        guard let load = Parse.number(d.load), load >= 0 else {
+            return "Informe a carga em \(d.unit.rawValue) (use 0 para peso do corpo)."
+        }
+        guard let reps = Int(d.reps.trimmingCharacters(in: .whitespaces)), reps > 0 else { return "Informe quantas reps você fez." }
+        var sets: [(load: Double, reps: Int)] = [(load, reps)]
+        if style.chains {
+            guard !d.minis.isEmpty else {
+                return drop ? "Adicione pelo menos um drop, ou troque o tipo da série." : "Adicione pelo menos uma mini-série, ou troque o tipo da série."
+            }
+            for m in d.minis {
+                guard let l = Parse.number(m.load), l >= 0, let r = Int(m.reps.trimmingCharacters(in: .whitespaces)), r > 0 else {
+                    return drop ? "Confira carga e reps dos drops." : "Confira carga e reps das mini-séries do rest-pause."
+                }
+                sets.append((l, r))
+            }
+        }
+        // The rest after the series is edited once it was logged, and goes on its last row.
+        let wasDone = block.allSatisfy(\.isDone)
         var restProvided = false
         var newRest: Int?
-        if !clear && x.isDone {
+        if wasDone {
             switch RestInput.parse(d.rest) {
             case .invalid:
                 return "Descanso: use minutos e segundos, por exemplo 1:30."
@@ -386,101 +408,87 @@ final class AppModel {
                 newRest = s
             }
         }
-        // Drop or rest-pause parts typed in the same editor become new rows right after this set.
-        var parts: [PlannedSet] = []
-        let isDrop = d.kind == SetKind.drop
-        if !clear && SetKind.chains(d.kind) && !d.minis.isEmpty && !ledger.hasContinuation(x) {
-            var minis: [(load: Double, reps: Int)] = []
-            for m in d.minis {
-                guard let l = Parse.number(m.load), l >= 0, let r = Int(m.reps.trimmingCharacters(in: .whitespaces)), r > 0 else {
-                    return isDrop ? "Confira carga e reps dos drops." : "Confira carga e reps das mini-séries do rest-pause."
-                }
-                minis.append((l, r))
-            }
-            parts = ChainParts.parts(minis, kind: d.kind)
-        }
-        // The pause goes on the set and on every part but the last; it replaces the rest field.
+        // The pause goes on the set and on every part but the last.
         var pause: Int?
-        if !parts.isEmpty {
-            restProvided = false
+        if style.chains {
             switch RestInput.parse(d.pause) {
             case .empty: pause = nil
             case .seconds(let s) where s > 0 && s <= 600: pause = s
-            default: return isDrop ? "Pausa entre os drops: use segundos, por exemplo 10." : "Pausa entre as mini-séries: use segundos, por exemplo 10."
+            default: return drop ? "Pausa entre os drops: use segundos, por exemplo 10." : "Pausa entre as mini-séries: use segundos, por exemplo 10."
             }
         }
+        let kinds = style.kinds(parts: style.chains ? sets.count - 1 : 0)
+        let restChanged = restProvided && newRest != block.last?.rest
+        // When parts come or go, the last row changes: the rest after the series moves to the new one.
+        let writesRest = restProvided && (restChanged || kinds.count != block.count)
+        let plan = BlockSave.plan(first: x.row, existing: block.count, style: style, sets: sets,
+                                  pause: pause, rest: newRest, writesRest: writesRest)
         RestAlerts.requestPermission()
 
-        var conflict = false
-        var message = ""
-        var restAnchor = x.row
         // A sheet can't open while another is closing: from the editor, Finalizar waits for it (`editorClosed`).
         let editorOpen = entry != nil
         var finishNow = false
-        let error = await perform(clear ? "Limpando…" : "Salvando…", write: true) {
-            guard try await self.verify(x) else {
+        var conflict = false
+        var message = ""
+        let error = await perform("Salvando…", write: true) {
+            guard try await self.verify(block) else {
                 try await self.loadRegistro()
                 conflict = true
                 return
             }
-            let kindChanged = d.kind != x.kind
-            let wasDone = x.isDone
-            let loadCell: OutCell = clear ? .blank : .number(load ?? 0)
-            let repsCell: OutCell = clear ? (x.reps.map { OutCell.number(Double($0)) } ?? .blank) : .number(Double(reps))
-            try await self.sheets.update("Registro!D\(x.row):F\(x.row)", [[.text(d.kind), loadCell, repsCell]])
-            self.mutate(x.row) { y in
-                y.kind = d.kind
-                if clear { y.load = nil } else { y.load = load; y.reps = reps }
+            if plan.insertCount > 0 {
+                try await self.sheets.insertRows(sheetID: AppConfig.registroSheetID, after: plan.insertAfter, count: plan.insertCount)
+                self.shiftRest(after: plan.insertAfter, by: plan.insertCount)
+                self.drafts.shift(after: plan.insertAfter, by: plan.insertCount)
             }
-            self.drafts.remove(x.row)
-
-            let restChanged = restProvided && newRest != x.rest
-            if restChanged {
-                let cell = newRest.map { OutCell.number(Double($0) / 86400) } ?? .blank
-                try await self.sheets.update("Registro!P\(x.row)", [[cell]])
-                self.mutate(x.row) { y in y.rest = newRest; y.pendingRest = nil }
+            if !plan.deleteRows.isEmpty {
+                try await self.sheets.deleteRows(sheetID: AppConfig.registroSheetID, rows: plan.deleteRows)
+                for row in plan.deleteRows.sorted(by: >) { self.rowDeleted(row) }
             }
+            var ranges: [(range: String, rows: [[OutCell]])] = [("Registro!D\(plan.first):F\(plan.last)", plan.cells)]
+            for (row, cell) in plan.restCells.sorted(by: { $0.key < $1.key }) {
+                ranges.append(("Registro!P\(row)", [[cell]]))
+            }
+            try await self.sheets.update(ranges)
 
-            let unitChanged = !clear && d.unit != self.ledger.unit(of: x.exercise)
+            let unitChanged = d.unit != self.ledger.unit(of: x.exercise)
             if unitChanged { try await self.setUnit(x.exercise, d.unit) }
 
-            if !parts.isEmpty {
-                try await self.sheets.insertRows(sheetID: AppConfig.registroSheetID, after: x.row, count: parts.count)
-                self.shiftRest(after: x.row, by: parts.count)
-                self.drafts.shift(after: x.row, by: parts.count)
-                let values: [[OutCell]] = parts.map { [.blank, .blank, .blank, .text($0.kind), .number($0.load), .number(Double($0.reps))] }
-                try await self.sheets.update("Registro!A\(x.row + 1):F\(x.row + parts.count)", values)
-                let pauseRows = ChainParts.pauseRows(after: x.row, parts: parts.count)
-                if let pause, let first = pauseRows.first, let last = pauseRows.last {
-                    let cells: [[OutCell]] = pauseRows.map { _ in [.number(Double(pause) / 86400)] }
-                    try await self.sheets.update("Registro!P\(first):P\(last)", cells)
-                }
+            if plan.changesRows {
                 try await self.loadRegistro()
-                restAnchor = x.row + parts.count
+            } else {
+                for i in kinds.indices {
+                    self.mutate(plan.first + i) { y in
+                        y.kind = kinds[i]
+                        y.load = sets[i].load
+                        y.reps = sets[i].reps
+                        if i < kinds.count - 1, let pause { y.rest = pause }
+                        if i == kinds.count - 1, writesRest { y.rest = newRest; y.pendingRest = nil }
+                    }
+                }
+                self.ledger.renumber()
             }
-
-            if kindChanged { self.ledger.renumber() }
+            self.drafts.remove(x.row)
             if self.entry?.row.row == x.row { self.entry = nil }
 
             guard let saved = self.ledger.row(x.row) else { return }
-            if clear {
-                message = "Série limpa."
-            } else {
-                var pieces = [self.ledgerPartsLabel(parts.count, drop: isDrop)]
-                if let pause, !parts.isEmpty { pieces.append("pausa de \(Fmt.duration(Double(pause))) entre elas") }
-                if let delta = self.ledger.delta(saved, self.ledger.lastSet(for: saved)) {
-                    pieces.append(delta.isUp ? "+\(Fmt.n1(delta.value)) no 1RM" : delta.isDown ? "−\(Fmt.n1(-delta.value)) no 1RM" : "igual à última")
-                }
-                if restChanged { pieces.append(newRest.map { "descanso \(Fmt.duration(Double($0)))" } ?? "descanso apagado") }
-                if unitChanged { pieces.append("\(x.exercise) agora em \(d.unit.rawValue)") }
-                message = pieces.joined(separator: " · ") + "."
+            let tail = self.ledger.row(plan.last) ?? saved
+            var pieces = [self.ledgerPartsLabel(kinds.count - 1, drop: drop)]
+            if let pause, kinds.count > 1 { pieces.append("pausa de \(Fmt.duration(Double(pause))) entre \(drop ? "eles" : "elas")") }
+            if style.toFailure { pieces.append("até a falha") }
+            if let delta = self.ledger.delta(saved, self.ledger.lastSet(for: saved)) {
+                pieces.append(delta.isUp ? "+\(Fmt.n1(delta.value)) no 1RM" : delta.isDown ? "−\(Fmt.n1(-delta.value)) no 1RM" : "igual à última")
             }
+            if restChanged { pieces.append(newRest.map { "descanso \(Fmt.duration(Double($0)))" } ?? "descanso apagado") }
+            if unitChanged { pieces.append("\(x.exercise) agora em \(d.unit.rawValue)") }
+            message = pieces.joined(separator: " · ") + "."
 
-            if !clear && (!wasDone || !parts.isEmpty) {
+            // Logging a series (or changing its parts) starts the rest after it, or ends the workout.
+            if !wasDone || plan.changesRows {
                 let day = saved.day ?? self.day
                 switch self.ledger.afterSet(routine: saved.routine, day: day, today: DayKey.from(Date())) {
                 case .rest:
-                    self.startRest(after: self.ledger.row(restAnchor) ?? saved)
+                    self.startRest(after: tail)
                 case .finish:
                     self.dismissRest()
                     if editorOpen { self.finishAfterEditor = true } else { finishNow = true }
@@ -491,7 +499,6 @@ final class AppModel {
                 let next = SessionClock.Record.afterSetLogged(clock, now: Date())
                 if next != clock { self.setClock(next, day: day, routine: saved.routine) }
             }
-            if clear && self.rest?.row == x.row { self.dismissRest() }
         }
         if conflict {
             entry = nil
@@ -500,10 +507,50 @@ final class AppModel {
             return nil
         }
         if let error { return error }
-        if !clear { advanceFocus(after: restAnchor) }
+        advanceFocus(after: plan.last)
         show(message)
         if finishNow { finishing = true }
         return nil
+    }
+
+    /// Empties the loads of the whole series (the set and its parts); types and reps stay.
+    private func clearSeries(_ d: SetDraft) async -> String? {
+        let block = ledger.block(of: d.row)
+        guard let first = block.first?.row, let last = block.last?.row else { return nil }
+        var conflict = false
+        let error = await perform("Limpando…", write: true) {
+            guard try await self.verify(block) else {
+                try await self.loadRegistro()
+                conflict = true
+                return
+            }
+            try await self.sheets.update("Registro!E\(first):E\(last)", block.map { _ in [OutCell.blank] })
+            for x in block { self.mutate(x.row) { $0.load = nil } }
+            self.drafts.remove(first)
+            if self.entry?.row.row == first { self.entry = nil }
+            if let rest = self.rest, (first...last).contains(rest.row) { self.dismissRest() }
+        }
+        if conflict {
+            entry = nil
+            ensureSelection()
+            show("A planilha mudou desde que você abriu o app. Confira a série e tente de novo.", error: true)
+            return nil
+        }
+        if let error { return error }
+        show(block.count > 1 ? "Bloco limpo: as cargas saíram, tipos e reps continuam." : "Série limpa.")
+        return nil
+    }
+
+    /// Row `row` was deleted: the drafts and the rest clock below it move up.
+    private func rowDeleted(_ row: Int) {
+        drafts.removeAndShift(row)
+        guard let rest else { return }
+        if rest.row == row {
+            dismissRest()
+        } else if rest.row > row {
+            self.rest?.row -= 1
+            saveRest()
+        }
     }
 
     /// The set editor finished closing.
@@ -652,38 +699,27 @@ final class AppModel {
         return nil
     }
 
-    /// Deletes the set's row. Date, routine, exercise name and duration live on the first row,
-    /// so they move to the next row first. Returns an error to show in the editor, or nil once it can close.
+    /// Deletes the whole series: the set and its drop or rest-pause parts. Date, routine, exercise name and
+    /// duration live on the first rows, so they move to the row after the series first.
+    /// Returns an error to show in the editor, or nil once it can close.
     func remove(_ d: SetDraft) async -> String? {
-        let x = d.row
+        let block = ledger.block(of: d.row)
+        guard let x = block.first, let first = block.first?.row, let last = block.last?.row else { return nil }
         var conflict = false
-        var endsChain = false
         let error = await perform("Removendo…", write: true) {
-            guard try await self.verify(x) else {
+            guard try await self.verify(block) else {
                 try await self.loadRegistro()
                 conflict = true
                 return
             }
-            let start = max(2, x.row - 1)
-            let offset = x.row - start
-            let raw = try await self.sheets.values("Registro!A\(start):Q\(x.row + 1)")
+            let raw = try await self.sheets.values("Registro!A\(first):Q\(last + 1)")
             func line(_ i: Int) -> [Cell] { i < raw.count ? raw[i] : [] }
             func filled(_ c: Cell) -> Bool { c != .empty }
-            let previous: [Cell]? = offset > 0 ? line(0) : nil
-            let current = line(offset)
-            let next = line(offset + 1)
+            let current = line(0)
+            let next = line(last - first + 1)
 
             let sameSession = filled(next.at(5)) && Parse.day(next.at(12)) == x.day && Parse.text(next.at(13)) == x.routine
             let sameExercise = sameSession && Parse.text(next.at(14)) == x.exercise
-            // Removing the last set of a drop or rest-pause chain would make the next set continue it;
-            // the set before goes back to normal.
-            if let previous {
-                endsChain = SetKind.chains(Parse.text(previous.at(3)))
-                    && Parse.day(previous.at(12)) == x.day
-                    && Parse.text(previous.at(14)) == x.exercise
-                    && !SetKind.chains(x.kind)
-            }
-
             if sameSession {
                 let head: [OutCell] = [
                     filled(current.at(0)) && !filled(next.at(0)) ? .number(Double(DayKey.serial(x.day ?? self.day))) : .skip,
@@ -691,26 +727,15 @@ final class AppModel {
                     sameExercise && filled(current.at(2)) && !filled(next.at(2)) ? .text(Parse.text(current.at(2))) : .skip,
                 ]
                 if head.contains(where: { if case .skip = $0 { return false } else { return true } }) {
-                    try await self.sheets.update("Registro!A\(x.row + 1):C\(x.row + 1)", [head])
+                    try await self.sheets.update("Registro!A\(last + 1):C\(last + 1)", [head])
                 }
                 if let minutes = Parse.minutes(current.at(16)), !filled(next.at(16)) {
-                    try await self.sheets.update("Registro!Q\(x.row + 1)", [[.number(Double(minutes) / 1440)]])
+                    try await self.sheets.update("Registro!Q\(last + 1)", [[.number(Double(minutes) / 1440)]])
                 }
             }
-            if endsChain {
-                try await self.sheets.update("Registro!D\(x.row - 1)", [[.blank]])
-            }
-            try await self.sheets.deleteRow(sheetID: AppConfig.registroSheetID, row: x.row)
-            self.drafts.removeAndShift(x.row)
-            if let rest = self.rest {
-                if rest.row == x.row {
-                    self.dismissRest()
-                } else if rest.row > x.row {
-                    self.rest?.row -= 1
-                    self.saveRest()
-                }
-            }
-            if self.entry?.row.row == x.row { self.entry = nil }
+            try await self.sheets.deleteRows(sheetID: AppConfig.registroSheetID, rows: Array(first...last))
+            for row in (first...last).reversed() { self.rowDeleted(row) }
+            if self.entry?.row.row == first { self.entry = nil }
             try await self.loadRegistro()
             self.ensureSelection()
         }
@@ -721,7 +746,7 @@ final class AppModel {
             return nil
         }
         if let error { return error }
-        show(endsChain ? "Série removida. A série anterior voltou a ser normal." : "Série removida.")
+        show(block.count > 1 ? "Bloco removido, com as partes dele." : "Série removida.")
         return nil
     }
 
@@ -973,6 +998,13 @@ final class AppModel {
     private func verify(_ x: SetRow) async throws -> Bool {
         let v = try await sheets.values("Registro!D\(x.row):O\(x.row)").first ?? []
         return RegistroRow.matches(v, x)
+    }
+
+    /// Whether consecutive rows (a series) still hold what the app shows, read in one request.
+    private func verify(_ rows: [SetRow]) async throws -> Bool {
+        guard let first = rows.first?.row, let last = rows.last?.row, last - first + 1 == rows.count else { return false }
+        let v = try await sheets.values("Registro!D\(first):O\(last)")
+        return rows.enumerated().allSatisfy { i, x in RegistroRow.matches(i < v.count ? v[i] : [], x) }
     }
 
     /// Runs one sheet operation at a time. Returns a message on failure.
