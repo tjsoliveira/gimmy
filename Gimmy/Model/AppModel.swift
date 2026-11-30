@@ -337,12 +337,32 @@ final class AppModel {
         entryError = nil
     }
 
-    /// A draft kept for this series, if any (shown as "pré-definida" in the list). `x` is any row of it.
+    /// What was typed for this series and not saved, if any: "pré-definida" in the list, or
+    /// "alteração não salva" on a logged one. `x` is any row of it.
     func preset(for x: SetRow) -> SetDraft? {
-        let block = ledger.block(of: x)
-        guard !block.allSatisfy(\.isDone), let main = block.first,
-              let d = drafts.draft(for: main), d.differs(from: draft(for: main)) else { return nil }
-        return d
+        drafts.unsaved(draft(for: x))
+    }
+
+    /// The open editor holds something not saved yet.
+    var entryChanged: Bool {
+        guard let e = entry else { return false }
+        return e.differs(from: draft(for: e.row))
+    }
+
+    /// Puts the open editor back to what the sheet holds, dropping what was typed and not saved.
+    func undoEntry() {
+        guard let e = entry else { return }
+        drafts.remove(e.row.row)
+        entry = draft(for: e.row)
+        entryError = nil
+        confirmTechnique = nil
+    }
+
+    /// Drops what was typed and not saved for the series of `x`, from the list's long-press menu.
+    func discardUnsaved(_ x: SetRow) {
+        let main = draft(for: x).row
+        drafts.remove(main.row)
+        show("Alterações desfeitas.")
     }
 
     /// What the editor opens with for the series of `x` (the set and its parts); see `Ledger.blockDraft`.

@@ -177,6 +177,26 @@ final class DraftsTests: XCTestCase {
         XCTAssertFalse(d.undoesBlock(.normal))
     }
 
+    func testAnEditNotSavedCanBeUndone() {
+        var store = DraftStore()
+        var logged = row(5)
+        logged.load = 40
+        let saved = draft(for: logged, load: "40")
+        XCTAssertNil(store.unsaved(saved), "nothing typed")
+
+        var edited = saved
+        edited.load = "45"
+        store.stash(edited)
+        XCTAssertEqual(store.unsaved(saved)?.load, "45", "a logged set keeps its unsaved edit until it is saved or undone")
+
+        store.stash(saved)
+        XCTAssertNil(store.unsaved(saved), "typing the saved values back is no change")
+
+        store.stash(edited)
+        store.remove(5)
+        XCTAssertNil(store.unsaved(saved), "undone: back to what the sheet holds")
+    }
+
     func testGoingToFailureCountsAsAnEdit() {
         let base = draft(for: row(5), load: "40")
         var failure = base

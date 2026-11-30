@@ -90,6 +90,13 @@ struct DraftStore {
 
     mutating func stash(_ draft: SetDraft) { drafts[draft.row.row] = draft }
 
+    /// What was typed for this series and not saved, when it differs from what the sheet holds (`saved`).
+    /// Logged series count too: an edit closed without saving stays until it is saved or undone.
+    func unsaved(_ saved: SetDraft) -> SetDraft? {
+        guard let d = draft(for: saved.row), d.differs(from: saved) else { return nil }
+        return d
+    }
+
     mutating func remove(_ row: Int) { drafts[row] = nil }
 
     /// Rows were inserted right after `after`: everything below moves down by `count`.

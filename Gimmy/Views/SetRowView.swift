@@ -53,7 +53,7 @@ struct SetRowView: View {
                 .monospacedDigit()
 
                 if set.preset != nil {
-                    Text("PRÉ-DEFINIDA · toque para registrar")
+                    Text(set.isRegistered ? "ALTERAÇÃO NÃO SALVA · toque para salvar ou desfazer" : "PRÉ-DEFINIDA · toque para registrar")
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.5)
                         .foregroundStyle(Color.linearBlue)
@@ -97,7 +97,7 @@ struct SeriesRowView: View {
     /// Type, pause, last time and rest (see `Ledger.seriesNote`).
     let note: String
     var delta: SetDelta?
-    /// Values typed in the editor but not saved yet.
+    /// Values typed in the editor but not saved yet (on a logged series, an edit not saved).
     var isPreset = false
     var isSelected = false
     var onSelect: () -> Void = {}
@@ -132,7 +132,7 @@ struct SeriesRowView: View {
                 .monospacedDigit()
 
                 if isPreset {
-                    Text("PRÉ-DEFINIDA · toque para registrar")
+                    Text(series.isDone ? "ALTERAÇÃO NÃO SALVA · toque para salvar ou desfazer" : "PRÉ-DEFINIDA · toque para registrar")
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.5)
                         .foregroundStyle(Color.linearBlue)

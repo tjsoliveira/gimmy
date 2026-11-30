@@ -498,7 +498,8 @@ private struct SeriesLine: View {
         } else {
             SeriesRowView(
                 series: item,
-                summary: ledger.seriesSummary(item, preset: preset),
+                // A logged series shows what is saved; its unsaved edit only shows as a mark.
+                summary: ledger.seriesSummary(item, preset: item.isDone ? nil : preset),
                 note: ledger.seriesNote(item),
                 delta: main.isDone ? ledger.delta(main, ledger.lastSet(for: main)) : nil,
                 isPreset: preset != nil,
@@ -650,6 +651,13 @@ private struct SetActions: View {
             }
 
             Section {
+                if model.preset(for: main) != nil {
+                    Button {
+                        model.discardUnsaved(main)
+                    } label: {
+                        Label("Desfazer alterações não salvas", systemImage: "arrow.uturn.backward")
+                    }
+                }
                 if series.rows.contains(where: \.isDone) {
                     Button(role: .destructive) {
                         Task {

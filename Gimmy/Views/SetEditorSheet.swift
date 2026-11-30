@@ -52,6 +52,16 @@ struct SetEditorSheet: View {
                         Button("Cancelar") { dismiss() }
                             .disabled(model.busy != nil)
                     }
+                    // Anything typed and not saved can go back to what the sheet holds.
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Desfazer") {
+                            part = nil
+                            pauseEnd = nil
+                            model.undoEntry()
+                        }
+                        .disabled(model.busy != nil || !model.entryChanged)
+                        .accessibilityLabel("Desfazer alterações não salvas")
+                    }
                 }
                 .dismissKeyboardToolbar()
                 // The rest clock keeps running while a set is edited.
