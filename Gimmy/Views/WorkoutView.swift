@@ -824,28 +824,39 @@ private struct NoteLabelStyle: LabelStyle {
 
 private struct MoreMenu: View {
     @Environment(AppModel.self) private var model
+    @State private var showingAbout = false
 
     var body: some View {
-        if model.busy != nil {
-            ProgressView()
-        } else {
-            Menu {
-                Button("Recarregar da planilha", systemImage: "arrow.clockwise") {
-                    Task { await model.reload() }
-                }
-                if let url = model.config.spreadsheetURL {
-                    Link(destination: url) {
-                        Label("Abrir a planilha", systemImage: "tablecells")
-                    }
-                }
-                Divider()
-                Button("Sair da conta Google", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    model.signOut()
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+        Group {
+            if model.busy != nil {
+                ProgressView()
+            } else {
+                menu
             }
-            .accessibilityLabel("Mais opções")
         }
+        .sheet(isPresented: $showingAbout) { AboutView() }
+    }
+
+    private var menu: some View {
+        Menu {
+            Button("Recarregar da planilha", systemImage: "arrow.clockwise") {
+                Task { await model.reload() }
+            }
+            if let url = model.config.spreadsheetURL {
+                Link(destination: url) {
+                    Label("Abrir a planilha", systemImage: "tablecells")
+                }
+            }
+            Button("Sobre o app", systemImage: "info.circle") {
+                showingAbout = true
+            }
+            Divider()
+            Button("Sair da conta Google", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                model.signOut()
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("Mais opções")
     }
 }

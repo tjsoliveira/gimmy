@@ -60,6 +60,7 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      # The app's About screen shows the build number (this run's number), the commit and when it was built.
       - name: Build
         run: |
           xcodebuild build \
@@ -69,7 +70,10 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            GIMMY_COMMIT="${GITHUB_SHA::7}" \
+            GIMMY_BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
       - name: Package IPA
         run: |

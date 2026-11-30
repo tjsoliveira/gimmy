@@ -6,6 +6,7 @@ What changed in Gimmy, newest first. Every commit adds a line here, under that d
 
 - Drop and rest-pause sets are now one block everywhere: one line in the workout, one panel that logs part by part with the pause counting down, one save, one line in Configurar; and Falha became an "até a falha" mark for a set or a block's last part.
 - Changes typed in a set and not saved can be undone, from the panel's Desfazer or the long press, and a logged set with an unsaved edit is marked in the list.
+- About screen in the ⋯ menu shows the installed build (version, build number, commit and build time), to check an update went in.
 
 ## 2026-11-28
 

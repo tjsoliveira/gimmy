@@ -31,6 +31,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>GimmyCommit</key>
+	<string>$(GIMMY_COMMIT)</string>
+	<key>GimmyBuiltAt</key>
+	<string>$(GIMMY_BUILT_AT)</string>
 	<key>GimmyGoogleClientIDPrefix</key>
 	<string>$(GOOGLE_CLIENT_ID_PREFIX)</string>
 	<key>GimmySpreadsheetID</key>

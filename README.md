@@ -10,6 +10,7 @@ An iPhone app (SwiftUI) for logging my workouts. The database is my workout spre
 - **Rest**: after logging a set (except the workout's last one), the rest timer shows up at the bottom. When it reaches the exercise's target (1:30 by default), the iPhone alerts with a notification and a sound, even when locked.
 - **History** (*Histórico*): workouts by month, with volume and the change against the previous workout, exercises that went up or down, and records. An old workout can be opened for editing.
 - **Setup** (*Configurar*): create and edit workouts. Each workout has a name and a validity period (start and end; the current one has no end), an ordered list of exercises and, for each exercise, its series (type, to failure and reps, with the parts of each drop or rest-pause), target rest, unit and notes. A name can come back with a different validity period (a new Back plan, for example) without mixing with the old one.
+- **About** (*Sobre*, in the ⋯ menu): the installed build, with the version, the build number (the Build IPA run number on GitHub Actions), the commit and when it was built.
 
 Calculation rules: set numbering with drop sets and rest-pause (3.1, 3.2), short rest inside a sequence (10 s after a drop, 15 s after rest-pause), estimated 1RM (Brzycki up to 10 reps, Epley above), volume in kg excluding warm-up sets (for exercises measured in plates, each plate counts as 4.5 kg), and a record only when the exercise also went up.
 
