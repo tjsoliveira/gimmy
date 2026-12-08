@@ -231,14 +231,26 @@ extension Ledger {
     }
 
     /// A copy of the routine in force on `day`: its exercises, set types and reps, loads left empty.
+    /// What was done becomes the next target: a set's reps never go below what the same set (series and part,
+    /// 3 or 3.1) got the last time the exercise was done, so following the targets never means doing less.
+    /// The routine's reps stay when they are higher. Warm-ups keep the routine's reps.
     func template(routine: String, day: String) -> Template {
         guard let v = version(named: routine, on: day) else { return Template(rows: []) }
         var out: [TemplateRow] = []
         for item in items(of: v) {
-            for s in plannedSets(item, before: day).sets {
-                out.append(TemplateRow(exercise: item.exercise, kind: s.kind, reps: s.reps))
+            let sets = plannedSets(item, before: day).sets
+            for (s, label) in zip(sets, Series.labels(sets.map(\.kind))) {
+                out.append(TemplateRow(exercise: item.exercise, kind: s.kind,
+                                       reps: repTarget(s, exercise: item.exercise, serie: label, before: day)))
             }
         }
         return Template(rows: out)
+    }
+
+    /// The reps to aim for in a planned set: the routine's, or what the same set got last time when that was more.
+    func repTarget(_ planned: PlanSet, exercise: String, serie: String, before day: String) -> Int {
+        guard planned.kind != SetKind.warmup,
+              let done = lastSet(exercise: exercise, serie: serie, before: day)?.reps else { return planned.reps }
+        return max(planned.reps, done)
     }
 }

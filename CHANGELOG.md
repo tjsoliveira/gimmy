@@ -2,6 +2,10 @@
 
 What changed in Gimmy, newest first. Every commit adds a line here, under that day's date.
 
+## 2026-12-08
+
+- What you did becomes the next target: a copied workout's reps are never below what the same set got last time (warm-ups aside).
+
 ## 2026-11-30
 
 - Drop and rest-pause sets are now one block everywhere: one line in the workout, one panel that logs part by part with the pause counting down, one save, one line in Configurar; and Falha became an "até a falha" mark for a set or a block's last part.

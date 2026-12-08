@@ -181,6 +181,29 @@ final class PlanTests: XCTestCase {
         XCTAssertTrue(l.template(routine: "Ombro", day: "2026-10-20").rows.isEmpty, "not in force yet")
     }
 
+    func testWhatWasDoneBecomesTheNextTarget() {
+        let l = makeLedger(
+            registro: [
+                registroRow("03/11/2026", "Costas", "Row", kind: SetKind.warmup, load: 20, reps: 20),
+                registroRow("03/11/2026", "Costas", "Row", load: 40, reps: 12),
+                registroRow("03/11/2026", "Costas", "Row", load: 45, reps: 6),
+                registroRow("03/11/2026", "Costas", "Row", kind: SetKind.drop, load: 50, reps: 8),
+                registroRow("03/11/2026", "Costas", "Row", kind: SetKind.failure, load: 40, reps: 9),
+                registroRow("03/11/2026", "Costas", "Pulldown", load: 30, reps: nil),
+            ],
+            plan: [
+                planRow("Costas", order: 1, "Row", reps: "15-10-8-8-6", kinds: "Aquecimento, Normal, Normal, Drop, Falha"),
+                planRow("Costas", order: 2, "Pulldown", reps: "12-10", kinds: "Normal, Normal"),
+            ]
+        )
+        let t = l.template(routine: "Costas", day: "2026-11-10")
+        XCTAssertEqual(t.rows.filter { $0.exercise == "Row" }.map(\.reps), [15, 12, 8, 8, 9],
+                       "the warm-up keeps 15; 12 reps done beat the 10 planned; 6 done stay at the 8 planned; the drop's part did 9")
+        XCTAssertEqual(t.rows.filter { $0.exercise == "Pulldown" }.map(\.reps), [12, 10], "never logged: the routine's reps")
+        XCTAssertEqual(l.template(routine: "Costas", day: "2026-11-03").rows.filter { $0.exercise == "Row" }.map(\.reps),
+                       [15, 10, 8, 8, 6], "only workouts before the day count")
+    }
+
     func testConfiguredSetsWinOverTheLastSession() {
         let l = ledger(registro: [
             registroRow("20/11/2026", "Costas", "Row", load: 40, reps: 15),
