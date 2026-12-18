@@ -6,6 +6,7 @@ What changed in Gimmy, newest first. Every commit adds a line here, under that d
 
 - Every part of a drop or rest-pause shows the series' color, the last one too, and failure shows only as a red "ATÉ A FALHA" notice.
 - A set added since the last workout counts as going up: it shows a green arrow and "série nova", and it adds to the exercise's "Subiu".
+- Targets only go up: finishing a workout saves, in the routine, the reps of every set that beat its target, and doing fewer later never lowers it.
 
 ## 2026-12-08
 

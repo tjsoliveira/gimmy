@@ -181,6 +181,42 @@ final class PlanTests: XCTestCase {
         XCTAssertTrue(l.template(routine: "Ombro", day: "2026-10-20").rows.isEmpty, "not in force yet")
     }
 
+    func testSetsAboveTheirTargetRaiseThemAndTargetsNeverGoDown() {
+        let l = makeLedger(
+            registro: [
+                registroRow("10/11/2026", "Costas", "Row", kind: SetKind.warmup, load: 20, reps: 20),
+                registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 12),
+                registroRow("10/11/2026", "Costas", "Row", load: 45, reps: 6),
+                registroRow("10/11/2026", "Costas", "Row", kind: SetKind.drop, load: 50, reps: 8),
+                registroRow("10/11/2026", "Costas", "Row", kind: SetKind.failure, load: 40, reps: 9),
+                registroRow("10/11/2026", "Costas", "Pulldown", load: 30, reps: 15),
+                registroRow("10/11/2026", "Costas", "Fly", kind: SetKind.drop, load: 30, reps: 14),
+                registroRow("10/11/2026", "Costas", "Fly", load: 20, reps: 8),
+            ],
+            plan: [
+                planRow("Costas", order: 1, "Row", reps: "15-10-8-8-6", kinds: "Aquecimento, Normal, Normal, Drop, Normal"),
+                planRow("Costas", order: 2, "Pulldown", sets: 3, reps: "12"),
+                planRow("Costas", order: 3, "Fly", reps: "12", kinds: "Normal"),
+            ]
+        )
+        let raised = l.raisedTargets(routine: "Costas", day: "2026-11-10")
+        XCTAssertEqual(raised.map(\.item.exercise), ["Row"],
+                       "Pulldown isn't configured (it copies the last workout); Fly's set changed type")
+        XCTAssertEqual(raised[0].sets.map(\.reps), [15, 12, 8, 8, 9],
+                       "the warm-up keeps 15; 12 beat 10; 6 doesn't lower 8; the drop's part, to failure, beat 6")
+        XCTAssertEqual(raised[0].changes, [.init(serie: "2", from: 10, to: 12), .init(serie: "4.1", from: 6, to: 9)])
+        XCTAssertEqual(raised[0].sets.map(\.kind), [SetKind.warmup, "", "", SetKind.drop, ""], "the types stay")
+        XCTAssertEqual(RaisedTargets.summary(raised), "Metas novas: Row (2: 10→12, 4.1: 6→9).")
+        XCTAssertTrue(l.raisedTargets(routine: "Costas", day: "2026-11-11").isEmpty, "no workout that day")
+
+        let lower = makeLedger(
+            registro: [registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 10)],
+            plan: [planRow("Costas", order: 1, "Row", reps: "12", kinds: "Normal")]
+        )
+        XCTAssertTrue(lower.raisedTargets(routine: "Costas", day: "2026-11-10").isEmpty, "a target never goes down")
+        XCTAssertEqual(RaisedTargets.summary([]), "")
+    }
+
     func testWhatWasDoneBecomesTheNextTarget() {
         let l = makeLedger(
             registro: [

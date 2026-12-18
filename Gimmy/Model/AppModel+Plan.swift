@@ -333,6 +333,25 @@ extension AppModel {
         return true
     }
 
+    /// Writes the rep targets a workout raised (column G of each exercise's line). An exercise whose line changed
+    /// since (edited in Configurar or on the computer) is left as it is. Returns the ones written.
+    func writeRaisedTargets(_ raised: [RaisedTargets]) async throws -> [RaisedTargets] {
+        guard !raised.isEmpty else { return [] }
+        let (_, headers) = try await refreshPlan(expecting: [])
+        let fresh = raised.filter { r in
+            ledger.plan.contains { $0.row == r.item.row && $0.routine == r.item.routine && $0.exercise == r.item.exercise
+                && $0.start == r.item.start && $0.reps == r.item.reps && $0.kinds == r.item.kinds }
+        }
+        guard !fresh.isEmpty else { return [] }
+        var writes = headerWrites(headers)
+        for r in fresh {
+            writes.append(("Rotinas!G\(r.item.row)", [[OutCell.literal(PlanSets.columns(r.sets).reps)]]))
+        }
+        try await sheets.update(writes)
+        try await loadPlan()
+        return fresh
+    }
+
     /// Saves an exercise's sets, notes, planned rest and unit. Returns an error to show, or nil once saved.
     func savePlanItem(_ item: PlanItem, sets: [PlanSet], notes rawNotes: String, rest restText: String, unit: WeightUnit) async -> String? {
         guard !sets.isEmpty else { return "Deixe pelo menos uma série." }

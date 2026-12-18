@@ -857,6 +857,9 @@ final class AppModel {
             return "Informe a duração do treino em minutos."
         }
         let offer = routineOffer(for: z)
+        // Sets that did more reps than their targets raise them in the routine; targets never go down.
+        let raised = ledger.raisedTargets(routine: z.routine, day: z.day)
+        var written: [RaisedTargets] = []
         var conflict = false
         let error = await perform("Finalizando…", write: true) {
             guard try await self.verify(first) else {
@@ -866,6 +869,8 @@ final class AppModel {
             }
             try await self.sheets.update("Registro!Q\(first.row)", [[.number(Double(minutes) / 1440)]])
             self.mutate(first.row) { $0.duration = minutes }
+            // The workout is saved; the routine's targets are a second step that may fail on its own.
+            written = (try? await self.writeRaisedTargets(raised)) ?? []
         }
         if conflict {
             finishing = false
@@ -878,7 +883,11 @@ final class AppModel {
         setClock(nil, day: z.day, routine: z.routine)
         tab = .history
         historyPath = [z.key]
-        show("Treino finalizado · \(Fmt.minutes(minutes)).")
+        if raised.isEmpty || written.count == raised.count {
+            show(["Treino finalizado · \(Fmt.minutes(minutes)).", RaisedTargets.summary(written)].filter { !$0.isEmpty }.joined(separator: " "))
+        } else {
+            show("Treino finalizado · \(Fmt.minutes(minutes)). Não consegui gravar todas as metas novas na rotina; confira em Configurar.", error: true)
+        }
         newRoutineOffer = offer
         Task { await resync() }
         return nil

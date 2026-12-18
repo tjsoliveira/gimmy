@@ -254,3 +254,56 @@ extension Ledger {
         return max(planned.reps, done)
     }
 }
+
+/// Rep targets a finished workout beat in one exercise of its routine: the routine's sets with the new reps,
+/// and what changed. Targets only go up: doing fewer reps another week never lowers them.
+struct RaisedTargets: Equatable {
+    struct Change: Equatable {
+        var serie: String
+        var from: Int
+        var to: Int
+    }
+
+    var item: PlanItem
+    var sets: [PlanSet]
+    var changes: [Change]
+
+    /// "Metas novas: Remada (3: 10→12), Leg press (4: 10→12, 4.1: 5→6)", at most three exercises named.
+    static func summary(_ list: [RaisedTargets]) -> String {
+        guard !list.isEmpty else { return "" }
+        let named = list.prefix(3).map { r in
+            "\(r.item.exercise) (" + r.changes.map { "\($0.serie): \($0.from)→\($0.to)" }.joined(separator: ", ") + ")"
+        }
+        let more = list.count > 3 ? " e mais \(list.count - 3)" : ""
+        return "Metas novas: " + named.joined(separator: ", ") + more + "."
+    }
+}
+
+extension Ledger {
+    /// What the workout of `routine` on `day` did above the targets of the routine in force: in each exercise
+    /// with configured sets, a set (matched by series and part, 3 or 3.1, and by type) that did more reps than
+    /// its target makes those reps the target. Warm-ups keep theirs. Exercises whose sets aren't configured
+    /// copy the last workout anyway.
+    func raisedTargets(routine: String, day: String) -> [RaisedTargets] {
+        guard let v = version(named: routine, on: day) else { return [] }
+        var out: [RaisedTargets] = []
+        for item in items(of: v) {
+            guard var sets = PlanSets.configured(kinds: item.kinds, reps: item.reps) else { continue }
+            let done = rows.filter { $0.day == day && $0.routine == routine && $0.exercise == item.exercise && $0.isDone }
+            var bySerie: [String: SetRow] = [:]
+            for x in done where bySerie[x.serie] == nil { bySerie[x.serie] = x }
+            var changes: [RaisedTargets.Change] = []
+            for (i, label) in Series.labels(sets.map(\.kind)).enumerated() {
+                let planned = sets[i]
+                guard planned.kind != SetKind.warmup, let x = bySerie[label], let reps = x.reps, reps > planned.reps,
+                      SeriesStyle(technique: SetType(kind: x.kind)).technique == SeriesStyle(technique: SetType(kind: planned.kind)).technique
+                else { continue }
+                let target = min(reps, 100)
+                changes.append(RaisedTargets.Change(serie: label, from: planned.reps, to: target))
+                sets[i].reps = target
+            }
+            if !changes.isEmpty { out.append(RaisedTargets(item: item, sets: sets, changes: changes)) }
+        }
+        return out
+    }
+}
