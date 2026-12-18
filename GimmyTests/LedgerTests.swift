@@ -78,6 +78,31 @@ final class LedgerTests: XCTestCase {
         XCTAssertEqual(first.status(g1, day: "2026-11-03")?.kind, .first)
     }
 
+    func testASetAddedSinceLastTimeCountsAsGoingUp() throws {
+        let l = makeLedger(registro: [
+            registroRow("03/11/2026", "Costas", "Row", kind: SetKind.warmup, load: 20, reps: 15),
+            registroRow("03/11/2026", "Costas", "Row", load: 40, reps: 10),
+            registroRow("10/11/2026", "Costas", "Row", kind: SetKind.warmup, load: 20, reps: 15),
+            registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 10),
+            registroRow("10/11/2026", "Costas", "Row", load: 40, reps: 10),
+            registroRow("10/11/2026", "Costas", "Row", kind: SetKind.warmup, load: 20, reps: 15),
+            registroRow("10/11/2026", "Costas", "Row", load: nil, reps: 10),
+        ])
+        let new = try XCTUnwrap(l.row(6))
+        XCTAssertEqual(l.change(for: new)?.isNew, true)
+        XCTAssertEqual(l.change(for: new)?.value ?? 0, 53.3, accuracy: 0.001, "all of the new set is an increase: 40×10")
+        XCTAssertEqual(l.change(for: try XCTUnwrap(l.row(5)))?.value, 0, "the same set as last time: no change")
+        XCTAssertNil(l.change(for: try XCTUnwrap(l.row(7))), "a new warm-up doesn't count")
+        XCTAssertNil(l.change(for: try XCTUnwrap(l.row(8))), "not logged yet")
+
+        let g = l.groups(l.sessionRows(day: "2026-11-10", routine: "Costas"))[0]
+        XCTAssertEqual(l.status(g, day: "2026-11-10")?.kind, .up, "same sets plus a new one: the exercise went up")
+        XCTAssertEqual(l.status(g, day: "2026-11-10")?.value ?? 0, 53.3, accuracy: 0.001)
+
+        let first = makeLedger(registro: [registroRow("03/11/2026", "Costas", "Row", load: 40, reps: 10)])
+        XCTAssertNil(first.change(for: try XCTUnwrap(first.row(2))), "the first time, nothing is new: it's all 1ª vez")
+    }
+
     func testWarmupsNeverCountAsRecordsOrVolume() {
         let l = makeLedger(registro: [
             registroRow("03/11/2026", "Costas", "Row", load: 40),

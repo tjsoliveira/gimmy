@@ -496,8 +496,9 @@ final class AppModel {
             var pieces = [self.ledgerPartsLabel(kinds.count - 1, drop: drop)]
             if let pause, kinds.count > 1 { pieces.append("pausa de \(Fmt.duration(Double(pause))) entre \(drop ? "eles" : "elas")") }
             if style.toFailure { pieces.append("até a falha") }
-            if let delta = self.ledger.delta(saved, self.ledger.lastSet(for: saved)) {
-                pieces.append(delta.isUp ? "+\(Fmt.n1(delta.value)) no 1RM" : delta.isDown ? "−\(Fmt.n1(-delta.value)) no 1RM" : "igual à última")
+            if let delta = self.ledger.change(for: saved) {
+                pieces.append(delta.isNew ? "série nova, +\(Fmt.n1(delta.value)) no 1RM"
+                              : delta.isUp ? "+\(Fmt.n1(delta.value)) no 1RM" : delta.isDown ? "−\(Fmt.n1(-delta.value)) no 1RM" : "igual à última")
             }
             if restChanged { pieces.append(newRest.map { "descanso \(Fmt.duration(Double($0)))" } ?? "descanso apagado") }
             if unitChanged { pieces.append("\(x.exercise) agora em \(d.unit.rawValue)") }

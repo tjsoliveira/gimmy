@@ -144,6 +144,8 @@ struct ExerciseStatus {
 /// Change in estimated 1RM against the same set last time.
 struct SetDelta {
     var value: Double
+    /// The set wasn't there last time (a series or part added): all of it counts as an increase.
+    var isNew = false
     var isUp: Bool { value > 0 }
     var isDown: Bool { value < 0 }
 }
@@ -415,13 +417,25 @@ struct Ledger {
         return SetDelta(value: ((x - y) * 10).rounded() / 10)
     }
 
+    /// How a logged set compares with the same set (series and part) the last time the exercise was done.
+    /// A set the exercise didn't have then (a series or part added) is an increase: its whole estimate is new.
+    /// A new warm-up doesn't count, and neither does anything the first time the exercise is done.
+    func change(for x: SetRow) -> SetDelta? {
+        guard x.isDone, let day = x.day else { return nil }
+        if let last = lastSet(for: x) { return delta(x, last) }
+        guard !x.isWarmup, previousDay(exercise: x.exercise, before: day) != nil,
+              let estimate = OneRM.estimate(x.load, x.reps) else { return nil }
+        return SetDelta(value: (estimate * 10).rounded() / 10, isNew: true)
+    }
+
+    /// The sum of the sets' changes (see `change(for:)`), so a set added counts as going up.
     func status(_ g: ExerciseGroup, day: String) -> ExerciseStatus? {
         let done = g.rows.filter(\.isDone)
         if done.isEmpty { return nil }
         if previousDay(exercise: g.exercise, before: day) == nil { return ExerciseStatus(kind: .first, value: 0) }
         var sum = 0.0, n = 0
         for x in done {
-            if let d = delta(x, lastSet(for: x)) { sum += d.value; n += 1 }
+            if let d = change(for: x) { sum += d.value; n += 1 }
         }
         if n == 0 { return nil }
         sum = (sum * 10).rounded() / 10

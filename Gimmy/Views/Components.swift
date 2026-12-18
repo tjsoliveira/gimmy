@@ -92,7 +92,8 @@ struct DeltaBadge: View {
         .padding(.vertical, 3)
         .foregroundStyle(color)
         .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-        .accessibilityLabel(delta.isUp ? "Subiu \(Fmt.n1(delta.value))" : delta.isDown ? "Caiu \(Fmt.n1(-delta.value))" : "Igual à última")
+        .accessibilityLabel(delta.isNew ? "Série nova, subiu \(Fmt.n1(delta.value))"
+                            : delta.isUp ? "Subiu \(Fmt.n1(delta.value))" : delta.isDown ? "Caiu \(Fmt.n1(-delta.value))" : "Igual à última")
     }
 }
 

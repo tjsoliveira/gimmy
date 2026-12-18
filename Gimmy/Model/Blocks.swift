@@ -211,7 +211,7 @@ extension Ledger {
         if !known.isEmpty {
             parts.append("última " + SeriesText.summary(loads: known.map(\.load), reps: known.map(\.reps), unit: nil))
         } else if let day = main.day, previousDay(exercise: main.exercise, before: day) != nil {
-            parts.append("sem essa série na última vez")
+            parts.append(main.isDone && !main.isWarmup ? "série nova" : "sem essa série na última vez")
         } else {
             parts.append("1ª vez")
         }

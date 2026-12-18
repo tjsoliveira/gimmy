@@ -501,7 +501,7 @@ private struct SeriesLine: View {
                 // A logged series shows what is saved; its unsaved edit only shows as a mark.
                 summary: ledger.seriesSummary(item, preset: item.isDone ? nil : preset),
                 note: ledger.seriesNote(item),
-                delta: main.isDone ? ledger.delta(main, ledger.lastSet(for: main)) : nil,
+                delta: ledger.change(for: main),
                 isPreset: preset != nil,
                 isSelected: selected
             ) {

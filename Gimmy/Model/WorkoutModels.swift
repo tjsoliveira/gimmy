@@ -92,13 +92,13 @@ struct WorkoutSet: Identifiable {
         weight = row.isDone ? row.load : nil
         unit = ledger.unit(of: row.exercise)
         isRegistered = row.isDone
-        delta = row.isDone ? ledger.delta(row, last) : nil
+        delta = ledger.change(for: row)
 
         var parts: [String] = []
         if let last {
             parts.append("última \(Fmt.set(last.load, last.reps))")
         } else if let day = row.day, ledger.previousDay(exercise: row.exercise, before: day) != nil {
-            parts.append("sem essa série na última vez")
+            parts.append(row.isDone && !row.isWarmup ? "série nova" : "sem essa série na última vez")
         } else {
             parts.append("1ª vez")
         }
