@@ -25,14 +25,15 @@ final class BlocksTests: XCTestCase {
         XCTAssertEqual(single, SeriesStyle(technique: .normal, toFailure: true), "Falha alone is a normal set to failure")
         XCTAssertEqual(single.kinds(parts: 0), [F])
         XCTAssertEqual(single.title, "Até a falha")
-        XCTAssertEqual(single.badgeType, .failure)
+        XCTAssertNil(single.captionType, "a single set to failure shows only the red notice")
 
         let restPause = SeriesStyle(kinds: [RP, RP, F])
         XCTAssertEqual(restPause, SeriesStyle(technique: .restPause, toFailure: true))
         XCTAssertEqual(restPause.kinds(parts: 2), [RP, RP, F], "only the last part goes to failure")
         XCTAssertEqual(restPause.kinds(parts: 3), [RP, RP, RP, F])
         XCTAssertEqual(restPause.title, "Rest-pause até a falha")
-        XCTAssertEqual(restPause.badgeType, .restPause)
+        XCTAssertEqual(restPause.captionType, "REST-PAUSE", "the type keeps its color, the notice follows in red")
+        XCTAssertEqual(SeriesStyle(technique: .normal).captionType, "NORMAL")
 
         XCTAssertEqual(SeriesStyle(kinds: [D, ""]), SeriesStyle(technique: .dropset))
         XCTAssertEqual(SeriesStyle(technique: .failure), SeriesStyle(technique: .normal, toFailure: true))
@@ -127,18 +128,40 @@ final class BlocksTests: XCTestCase {
         let lastWeek = SeriesRows(rows: [3, 4, 5].compactMap { l.row($0) })
         XCTAssertTrue(lastWeek.isDone)
         XCTAssertEqual(l.seriesSummary(lastWeek), "40 kg × 8 + 4 + 3")
-        XCTAssertEqual(l.seriesNote(lastWeek), "REST-PAUSE ATÉ A FALHA · pausa 0:15 · 1ª vez · desc. 1:30")
+        XCTAssertEqual(l.seriesNote(lastWeek), "pausa 0:15 · 1ª vez · desc. 1:30")
 
         let today = SeriesRows(rows: [7, 8, 9].compactMap { l.row($0) })
         XCTAssertFalse(today.isDone)
         XCTAssertEqual(l.seriesSummary(today), "— kg × 8 + 4 + 3", "no load until it is logged")
-        XCTAssertEqual(l.seriesNote(today), "REST-PAUSE ATÉ A FALHA · última 40×8+4+3")
+        XCTAssertEqual(l.seriesNote(today), "última 40×8+4+3")
 
         var typed = l.blockDraft(for: try XCTUnwrap(l.row(7)), day: "2026-11-10")
         typed.load = "42,5"
         typed.minis[0].load = "42,5"
         typed.minis[1].load = "42,5"
         XCTAssertEqual(l.seriesSummary(today, preset: typed), "42,5 kg × 8 + 4 + 3")
+    }
+
+    func testEverySetOfASeriesShowsItsTypeAndOnlyTheFailingOneIsMarked() throws {
+        let styles = SeriesStyle.perSet([W, "", RP, RP, F, F, D, ""])
+        XCTAssertEqual(styles.map(\.technique), [.warmup, .normal, .restPause, .restPause, .restPause, .normal, .dropset, .dropset],
+                       "the parts of a rest-pause or drop share its type, the last one too")
+        XCTAssertEqual(styles.map(\.toFailure), [false, false, false, false, true, true, false, false])
+
+        // In the list and the history, each row shows its series' color.
+        let l = ledger()
+        let lastPart = WorkoutSet(row: try XCTUnwrap(l.row(5)), ledger: l)
+        XCTAssertEqual(lastPart.type, .restPause, "the last part, Falha in the sheet, keeps the rest-pause color")
+        XCTAssertTrue(lastPart.style.toFailure)
+        XCTAssertEqual(WorkoutSet(row: try XCTUnwrap(l.row(4)), ledger: l).style, SeriesStyle(technique: .restPause))
+        XCTAssertEqual(WorkoutSet(row: try XCTUnwrap(l.row(2)), ledger: l).type, .normal)
+
+        // Before starting, too.
+        let preview = l.plannedExercises(Template(rows: [
+            TemplateRow(exercise: "Row", kind: RP, reps: 8), TemplateRow(exercise: "Row", kind: RP, reps: 4),
+            TemplateRow(exercise: "Row", kind: "", reps: 3),
+        ]), day: "2026-11-10")
+        XCTAssertEqual(preview[0].rows.map(\.style), Array(repeating: SeriesStyle(technique: .restPause), count: 3))
     }
 
     func testSummaryShowsEachLoadWhenTheyDiffer() {

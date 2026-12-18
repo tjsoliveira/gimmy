@@ -360,8 +360,9 @@ private struct PlanItemRow: View {
                 .foregroundStyle(Color.textPrimary)
             HStack(spacing: Spacing.xs) {
                 HStack(spacing: 3) {
-                    ForEach(Array(kinds.enumerated()), id: \.offset) { _, kind in
-                        Circle().fill(SetType(kind: kind).tintColor).frame(width: 7, height: 7)
+                    // The parts of a drop or rest-pause share its color.
+                    ForEach(Array(SeriesStyle.perSet(kinds).enumerated()), id: \.offset) { _, style in
+                        Circle().fill(style.technique.tintColor).frame(width: 7, height: 7)
                     }
                 }
                 Text("\(series) \(series == 1 ? "série" : "séries") · \(planned.sets.map { String($0.reps) }.joined(separator: "-"))")
@@ -675,7 +676,7 @@ private struct PlanSeriesRow: View {
         let style = series.style
         VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.sm) {
-                SetBadge(label: "\(number)", type: style.badgeType, filled: false)
+                SetBadge(label: "\(number)", type: style.technique, filled: false)
 
                 Menu {
                     Picker("Tipo", selection: Binding(get: { style.technique }, set: { series.setTechnique($0) })) {
@@ -716,7 +717,7 @@ private struct PlanSeriesRow: View {
                             .frame(width: 34, alignment: .center)
                         Text(partName(i))
                             .font(AppFont.caption)
-                            .foregroundStyle(Color.textSecondary)
+                            .foregroundStyle(isFailurePart(i) ? Color.setFailure : Color.textSecondary)
                         Spacer(minLength: 4)
                         RepsStepper(reps: reps(i), label: "\(number).\(i)")
                     }
@@ -744,11 +745,13 @@ private struct PlanSeriesRow: View {
         }
     }
 
-    /// "drop", "mini-série", or "até a falha" on the last part when the series goes to failure.
+    /// "drop", "mini-série", or the red "até a falha" on the last part when the series goes to failure.
     private func partName(_ i: Int) -> String {
-        if series.style.toFailure && i == series.reps.count - 1 { return "até a falha" }
+        if isFailurePart(i) { return "até a falha" }
         return series.style.technique == .dropset ? "drop" : "mini-série"
     }
+
+    private func isFailurePart(_ i: Int) -> Bool { series.style.toFailure && i == series.reps.count - 1 }
 
     /// The reps of the set (0) or of a part, safe while parts come and go.
     private func reps(_ i: Int) -> Binding<Int> {

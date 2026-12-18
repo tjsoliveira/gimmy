@@ -64,7 +64,10 @@ enum SetType: String, CaseIterable, Identifiable {
 struct WorkoutSet: Identifiable {
     let row: SetRow
     var orderLabel: String
+    /// The type of the set's series: a drop's or rest-pause's parts all show its color.
     var type: SetType
+    /// The series' type and whether this set is marked Falha (shown only as a red notice).
+    var style: SeriesStyle
     var targetReps: Int?
     var weight: Double?
     var unit: WeightUnit
@@ -81,7 +84,10 @@ struct WorkoutSet: Identifiable {
         let last = ledger.lastSet(for: row)
         self.row = row
         orderLabel = row.serie.isEmpty ? "•" : row.serie
-        type = SetType(kind: row.kind)
+        let block = ledger.block(of: row)
+        let styles = SeriesStyle.perSet(block.map(\.kind))
+        style = styles[block.firstIndex { $0.row == row.row } ?? 0]
+        type = style.technique
         targetReps = row.reps
         weight = row.isDone ? row.load : nil
         unit = ledger.unit(of: row.exercise)

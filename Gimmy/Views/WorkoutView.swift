@@ -752,7 +752,7 @@ private struct PlannedExerciseView: View {
                     .foregroundStyle(Color.textSecondary)
             }
             ForEach(item.rows) { set in
-                let type = SetType(kind: set.kind)
+                let type = set.style.technique
                 HStack(spacing: 14) {
                     SetBadge(label: set.serie, type: type, filled: false)
                     VStack(alignment: .leading, spacing: 3) {
@@ -760,10 +760,9 @@ private struct PlannedExerciseView: View {
                             .font(AppFont.number(15, weight: .semibold))
                             .foregroundStyle(Color.textPrimary)
                             .monospacedDigit()
-                        Text("\(type.rawValue) · \(note(set))")
+                        SeriesCaption.text(set.style, detail: note(set))
                             .font(.system(size: 10, weight: .bold))
                             .tracking(0.5)
-                            .foregroundStyle(type.tintColor.opacity(0.85))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -771,7 +770,7 @@ private struct PlannedExerciseView: View {
                 }
                 .padding(.horizontal, 8)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Série \(set.serie), \(type.title), \(set.reps) reps, \(note(set))")
+                .accessibilityLabel("Série \(set.serie), \(type.title)\(set.style.toFailure ? ", até a falha" : ""), \(set.reps) reps, \(note(set))")
             }
         }
     }

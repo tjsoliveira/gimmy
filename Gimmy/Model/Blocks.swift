@@ -45,8 +45,20 @@ struct SeriesStyle: Equatable {
         return chains ? "\(technique.title) até a falha" : "Até a falha"
     }
 
-    /// The color a series shows: its technique, or Falha for a single set to failure.
-    var badgeType: SetType { !chains && toFailure ? .failure : technique }
+    /// The type's part of a caption ("REST-PAUSE", "NORMAL"), in the type's color; the red "ATÉ A FALHA" notice
+    /// follows when the series goes to failure. A single set to failure shows the notice alone.
+    var captionType: String? { chains || !toFailure ? technique.rawValue : nil }
+
+    /// How each set of one exercise (types in order) shows: the type of the series it belongs to, so the parts
+    /// of a drop or rest-pause share its color; the failure mark only on the set marked Falha.
+    static func perSet(_ kinds: [String]) -> [SeriesStyle] {
+        var out: [SeriesStyle] = []
+        for block in SeriesOrder.blocks(kinds: kinds) {
+            let technique = SeriesStyle(kinds: block.map { kinds[$0] }).technique
+            for i in block { out.append(SeriesStyle(technique: technique, toFailure: kinds[i] == SetKind.failure)) }
+        }
+        return out
+    }
 }
 
 /// A series of a workout as the list shows it: the set and its drop or rest-pause parts.
@@ -186,12 +198,12 @@ extension Ledger {
         return SeriesText.summary(loads: series.rows.map { $0.isDone ? $0.load : nil }, reps: series.rows.map(\.reps), unit: unit)
     }
 
-    /// The line under a series in the list: its type, the pause between parts, the same series last time
-    /// and the rest after it.
+    /// The line under a series in the list, after its type (see `SeriesStyle.captionType`): the pause between
+    /// parts, the same series last time and the rest after it.
     func seriesNote(_ series: SeriesRows) -> String {
         guard let main = series.main, let tail = series.rows.last else { return "" }
         let block = series.rows.count > 1
-        var parts = [series.style.title.uppercased()]
+        var parts: [String] = []
         if block, main.isDone, let pause = main.rest { parts.append("pausa \(Fmt.duration(Double(pause)))") }
         // Last time, as far as the same series had the same parts.
         let lasts = series.rows.map { lastSet(for: $0) }

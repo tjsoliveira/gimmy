@@ -59,10 +59,9 @@ struct SetRowView: View {
                         .foregroundStyle(Color.linearBlue)
                         .lineLimit(1)
                 } else {
-                    Text("\(set.type.rawValue) · \(set.note)")
+                    SeriesCaption.text(set.style, detail: set.note)
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.5)
-                        .foregroundStyle(set.type.tintColor.opacity(0.85))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -94,7 +93,7 @@ struct SeriesRowView: View {
     let series: SeriesRows
     /// "40 kg × 8 + 6 + 4" (see `Ledger.seriesSummary`).
     let summary: String
-    /// Type, pause, last time and rest (see `Ledger.seriesNote`).
+    /// Pause, last time and rest (see `Ledger.seriesNote`), after the type.
     let note: String
     var delta: SetDelta?
     /// Values typed in the editor but not saved yet (on a logged series, an edit not saved).
@@ -111,7 +110,7 @@ struct SeriesRowView: View {
 
     private var content: some View {
         let style = series.style
-        let type = style.badgeType
+        let type = style.technique
         let done = series.rows.filter(\.isDone).count
         let label = series.main.map { $0.serie.isEmpty ? "•" : $0.serie } ?? "•"
 
@@ -138,10 +137,9 @@ struct SeriesRowView: View {
                         .foregroundStyle(Color.linearBlue)
                         .lineLimit(1)
                 } else {
-                    Text(note)
+                    SeriesCaption.text(style, detail: note)
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.5)
-                        .foregroundStyle(type.tintColor.opacity(0.85))
                         .lineLimit(2)
                 }
             }

@@ -32,6 +32,19 @@ struct SetBadge: View {
     }
 }
 
+/// A set's caption: its series' type in the type's color, the red "ATÉ A FALHA" notice when it goes to failure
+/// (the only red), then `detail` (last time, rest) in the type's color.
+enum SeriesCaption {
+    static func text(_ style: SeriesStyle, detail: String) -> Text {
+        let tint = style.technique.tintColor.opacity(0.85)
+        var parts: [Text] = []
+        if let type = style.captionType { parts.append(Text(verbatim: type).foregroundStyle(tint)) }
+        if style.toFailure { parts.append(Text(verbatim: "ATÉ A FALHA").foregroundStyle(Color.setFailure)) }
+        if !detail.isEmpty { parts.append(Text(verbatim: "· \(detail)").foregroundStyle(tint)) }
+        return parts.dropFirst().reduce(parts.first ?? Text(verbatim: "")) { $0 + Text(verbatim: " ") + $1 }
+    }
+}
+
 /// Pill tag for statuses (Subiu, Caiu, Recorde, 1ª vez).
 struct StatusBadge: View {
     let text: String

@@ -205,6 +205,8 @@ struct PreviewSet: Identifiable, Equatable {
     var reps: Int
     /// The same series the last time the exercise was done; nil when it had no such series (or was never done).
     var last: SetRow?
+    /// The type of its series (a drop's or rest-pause's parts share it) and whether this set is marked Falha.
+    var style = SeriesStyle(technique: .normal)
 }
 
 /// What logging a set leads to.
@@ -459,10 +461,12 @@ struct Ledger {
         for i in out.indices {
             let exercise = out[i].exercise
             let labels = Series.labels(out[i].rows.map(\.kind))
+            let styles = SeriesStyle.perSet(out[i].rows.map(\.kind))
             out[i].sets = labels.filter { !$0.contains(".") }.count
             out[i].firstTime = previousDay(exercise: exercise, before: day) == nil
             for j in out[i].rows.indices {
                 out[i].rows[j].serie = labels[j]
+                out[i].rows[j].style = styles[j]
                 out[i].rows[j].last = lastSet(exercise: exercise, serie: labels[j], before: day)
             }
         }

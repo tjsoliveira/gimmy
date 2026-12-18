@@ -2,6 +2,10 @@
 
 What changed in Gimmy, newest first. Every commit adds a line here, under that day's date.
 
+## 2026-12-18
+
+- Every part of a drop or rest-pause shows the series' color, the last one too, and failure shows only as a red "ATÉ A FALHA" notice.
+
 ## 2026-12-08
 
 - What you did becomes the next target: a copied workout's reps are never below what the same set got last time (warm-ups aside).
